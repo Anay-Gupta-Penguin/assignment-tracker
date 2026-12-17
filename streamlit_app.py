@@ -1616,6 +1616,16 @@ def init_db_once():
                 created_at TEXT NOT NULL
             );
         """))
+        conn.execute(text("""
+            CREATE TABLE IF NOT EXISTS widget_links (
+                device_id TEXT PRIMARY KEY,
+                pair_code TEXT UNIQUE,
+                user_id TEXT,
+                created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+                linked_at TIMESTAMPTZ,
+                last_seen TIMESTAMPTZ
+            );
+        """))
 
     for alter_sql in [
         "ALTER TABLE feedback ADD COLUMN IF NOT EXISTS is_read_admin INTEGER DEFAULT 0;",
@@ -3348,6 +3358,75 @@ def show_edit_assignment_dialog(user_id: str, aid: str, prio_mode: str):
             safe_rerun("app")
 
 
+# -----------------------
+# iPhone Home Screen Widget Linking (device-code style, no password on the widget)
+# -----------------------
+WIDGET_CODE_MINUTES = 30
+
+
+def link_widget_code(user_id: str, raw_code: str) -> bool:
+    code = re.sub(r"[^A-Z0-9]", "", str(raw_code or "").upper())
+    if len(code) != 6:
+        return False
+    with engine.begin() as conn:
+        res = conn.execute(
+            text(f"""
+                UPDATE widget_links
+                SET user_id = :uid, linked_at = now(), pair_code = NULL
+                WHERE pair_code = :code AND user_id IS NULL
+                  AND created_at > now() - interval '{WIDGET_CODE_MINUTES} minutes'
+            """),
+            {"uid": user_id, "code": code},
+        )
+        return (res.rowcount or 0) > 0
+
+
+def get_user_widgets(user_id: str) -> List[Dict[str, Any]]:
+    try:
+        with engine.connect() as conn:
+            rows = conn.execute(
+                text("SELECT device_id, linked_at, last_seen FROM widget_links WHERE user_id = :uid ORDER BY linked_at DESC"),
+                {"uid": user_id},
+            ).mappings().all()
+        return [dict(r) for r in rows]
+    except Exception:
+        return []
+
+
+def unlink_widget(user_id: str, device_id: str) -> None:
+    with engine.begin() as conn:
+        conn.execute(text("DELETE FROM widget_links WHERE device_id = :d AND user_id = :uid"), {"d": device_id, "uid": user_id})
+
+
+@dialog_decorator("📱 Link Home Screen Widget")
+def show_widget_link_dialog(user_id: str, email: str):
+    st.caption(
+        "Your iPhone widget shows a 6-letter code. Type it here to show **this account's** assignments on it. "
+        "The widget never asks for your password. Tap Switch on the widget anytime to link a different account."
+    )
+    with st.form("widget_link_form", clear_on_submit=True):
+        code_in = st.text_input("Widget code", max_chars=8, placeholder="e.g. K7MP2Q")
+        if st.form_submit_button("Link Widget", use_container_width=True):
+            if link_widget_code(user_id, code_in):
+                st.success(f"Linked! Tap refresh on the widget to load {email}'s assignments.")
+            else:
+                st.error("That code didn't match. Check the letters, or tap refresh on the widget for a new code (codes last 30 minutes).")
+
+    linked = get_user_widgets(user_id)
+    if linked:
+        st.markdown("**Widgets linked to this account**")
+        for w in linked:
+            seen = w.get("last_seen") or w.get("linked_at")
+            seen_txt = seen.strftime("%b %d, %I:%M %p") if hasattr(seen, "strftime") else "never"
+            c1, c2 = st.columns([3, 1.2])
+            with c1:
+                st.markdown(f"<span class='sched-item-text'>Widget …{str(w['device_id'])[-4:]} • last update {seen_txt}</span>", unsafe_allow_html=True)
+            with c2:
+                if st.button("Unlink", key=f"unlink_widget_{w['device_id']}", use_container_width=True):
+                    unlink_widget(user_id, str(w["device_id"]))
+                    safe_rerun("app")
+
+
 @dialog_decorator("Manage Courses")
 def show_manage_courses_dialog(user_id: str):
     courses = list(get_courses_cached(user_id))
@@ -3910,6 +3989,7 @@ def main():
     if is_admin_user(email):
         toolbar_specs.append(("releases", "Releases", "top_releases_btn"))
     toolbar_specs.append(("courses", "Courses", "top_courses_btn"))
+    toolbar_specs.append(("widget", "Widget", "top_widget_btn"))
     if prio_scales_enabled:
         prio_lbl = "Priority 🧪" if (is_feature_in_beta("custom_priority_scales") and not is_admin_user(email)) else "Priority"
         toolbar_specs.append(("prio", prio_lbl, "top_prio_btn"))
@@ -3980,6 +4060,8 @@ def main():
         show_edit_assignment_dialog(user_id, pending_edit_aid, user_prio_mode)
     elif clicked_actions.get("courses"):
         show_manage_courses_dialog(user_id)
+    elif clicked_actions.get("widget"):
+        show_widget_link_dialog(user_id, email)
     elif clicked_actions.get("prio") and prio_scales_enabled:
         show_prio_config_dialog(user_id, email)
     elif clicked_actions.get("theme") and theme_enabled:
