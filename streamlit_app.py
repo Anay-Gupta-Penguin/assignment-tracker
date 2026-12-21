@@ -34,7 +34,7 @@ try:
 except Exception:
     HAS_PIL = False
 
-CURRENT_APP_VERSION = "4.1"
+CURRENT_APP_VERSION = "4.2"
 ADMIN_EMAILS = {"30guptaa@simsburyschools.net"}
 
 
@@ -87,6 +87,9 @@ FEATURE_REGISTRY: Dict[str, Dict[str, str]] = {
         "release_summary": "Custom 1–10 Priority Scales are now officially live!",
     },
 }
+
+# Old feature keys that may still be saved in the database but no longer exist in the app
+RETIRED_FEATURES = {"due_soon"}  # v4.1 tab, now part of Assignments
 
 FEATURE_STAGE_LABELS: Dict[str, str] = {
     "released": "🟢 Public Release (Live for Everyone)",
@@ -1772,7 +1775,7 @@ def get_all_registered_features(force_refresh: bool = False) -> Dict[str, Dict[s
             ).mappings().all()
         for r in rows:
             fk = str(r["feature_key"])
-            if fk not in merged and r.get("display_name"):
+            if fk not in merged and fk not in RETIRED_FEATURES and r.get("display_name"):
                 merged[fk] = {
                     "name": str(r.get("display_name") or fk),
                     "version": CURRENT_APP_VERSION,
@@ -3160,9 +3163,15 @@ def show_updates_dialog(user_id: str, email: str, is_first_time: bool = False):
         st.markdown(
             """
             <div class='update-card'>
-                <div style='margin-bottom:5px;'><span class='update-ver-badge'>v4.1 NEW</span> <b>Everything Due in One Place & a Friendlier Planner</b></div>
+                <div style='margin-bottom:5px;'><span class='update-ver-badge'>v4.2 NEW</span> <b>Everything Due in One Place & a Friendlier Planner</b></div>
                 <div style='font-size:0.83rem; line-height:1.45;'>
-                    <b>Assignments</b> now shows homework, tests, and everything else together, grouped by when it's due, with search, a course filter, and sorting. The <b>Planner</b> has a new look that starts with today, shows your progress, and tells you when something doesn't fit. It also understands times like <i>1 hr 30 mins</i>.
+                    <b>Assignments</b> now shows homework, tests, and everything else together, grouped by when it's due. The <b>Planner</b> has a new look that starts with today, shows your progress, and tells you when something doesn't fit.
+                </div>
+            </div>
+            <div class='update-card'>
+                <div style='margin-bottom:5px;'><span class='update-ver-badge'>v4.1</span> <b>Due Soon Tab, Search & Fixes</b></div>
+                <div style='font-size:0.83rem; line-height:1.45;'>
+                    Added a <b>Due Soon</b> view (now part of <b>Assignments</b>), plus search, a course filter, and sorting in the assignment tabs. The planner now understands times like <i>1 hr 30 mins</i>, and cards update right away when you edit their status.
                 </div>
             </div>
             <div class='update-card'>
