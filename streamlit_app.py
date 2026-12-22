@@ -3559,6 +3559,16 @@ def get_widget_api_url() -> str:
     return url if url.startswith("https://") else ""
 
 
+def get_tracker_url() -> str:
+    """The tracker's own web address, so tapping the widget can open it."""
+    try:
+        url = str(st.secrets.get("TRACKER_URL", "") or getattr(st.context, "url", "") or "")
+    except Exception:
+        return ""
+    match = re.match(r"https://[^/?#\s]+", url)
+    return match.group(0) if match else ""
+
+
 def create_widget_script(user_id: str) -> str:
     """Build this student's copy of the widget script, with a setup key that works once."""
     setup_key = secrets.token_hex(16)
@@ -3569,7 +3579,13 @@ def create_widget_script(user_id: str) -> str:
             {"d": f"setup-{uuid.uuid4()}", "code": setup_key, "uid": user_id},
         )
     script = WIDGET_SCRIPT_PATH.read_text(encoding="utf-8")
-    return script.replace("__API_URL__", json.dumps(get_widget_api_url())).replace("__SETUP_KEY__", json.dumps(setup_key))
+    for placeholder, value in {
+        "__API_URL__": get_widget_api_url(),
+        "__SETUP_KEY__": setup_key,
+        "__TRACKER_URL__": get_tracker_url(),
+    }.items():
+        script = script.replace(placeholder, json.dumps(value))
+    return script
 
 
 def get_linked_widgets(user_id: str) -> List[Dict[str, Any]]:
@@ -3600,6 +3616,8 @@ def show_widget_dialog(user_id: str, email: str):
         "3. In Scriptable, tap **+**, paste, and tap the play button. Your assignments should show up.\n"
         "4. Add a Scriptable widget to your Home Screen. Touch and hold it, tap **Edit Widget**, and choose your script."
     )
+    if get_tracker_url():
+        st.caption("Tapping the widget opens the tracker.")
     if st.button("Get My Script", key="get_widget_script_btn", use_container_width=True):
         st.session_state["_widget_script"] = create_widget_script(user_id)
     if st.session_state.get("_widget_script"):

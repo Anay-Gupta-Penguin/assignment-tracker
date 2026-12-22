@@ -3,17 +3,32 @@
 
 const API = __API_URL__;
 const SETUP = __SETUP_KEY__;
+const TRACKER = __TRACKER_URL__; // opens when you tap the widget
 
 const DEVICE_KEY = "assignment_tracker_device";
 const SETUP_USED = "assignment_tracker_setup";
 const files = FileManager.local();
 const cachePath = files.joinPath(files.documentsDirectory(), "assignment_tracker.json");
 
-const BG = Color.dynamic(new Color("#eef2f7"), new Color("#0f172a"));
-const INK = Color.dynamic(new Color("#0f172a"), new Color("#f8fafc"));
-const MUTED = Color.dynamic(new Color("#475569"), new Color("#94a3b8"));
-const LATE = Color.dynamic(new Color("#be123c"), new Color("#fb7185"));
-const ACCENT = Color.dynamic(new Color("#4338ca"), new Color("#a5b4fc"));
+const WHITE = new Color("#ffffff");
+const SOFT = new Color("#c7d2fe");
+const LATE = new Color("#fda4af");
+const PILL = { late: ["#e11d48", "#ffffff"], today: ["#fbbf24", "#1e1b4b"], later: ["#4338ca", "#e0e7ff"] };
+
+// Same course colors as the tracker
+const COURSE_COLORS = [
+  [["MATH", "CALC", "STAT", "ALG", "GEO"], "#818cf8"],
+  [["SCI", "BIO", "CHEM", "PHYS", "ENV"], "#34d399"],
+  [["ENG", "LIT", "WRIT", "READ"], "#fb7185"],
+  [["HIST", "CIV", "GOV", "SOC", "APUSH"], "#fbbf24"],
+  [["SPAN", "ESP", "FRENCH", "LANG", "LATIN"], "#c084fc"],
+  [["OTHER"], "#94a3b8"],
+];
+
+function courseColor(course) {
+  const match = COURSE_COLORS.find(([words]) => words.some((w) => course.includes(w)));
+  return new Color(match ? match[1] : "#38bdf8");
+}
 
 function deviceKey() {
   if (!Keychain.contains(DEVICE_KEY)) {
@@ -83,12 +98,84 @@ function summary(items) {
   return "Nothing due today";
 }
 
+// The big number: what needs attention first
+function headline(items) {
+  const count = (test) => items.filter((i) => daysUntil(i.due) !== null && test(daysUntil(i.due))).length;
+  const late = count((d) => d < 0);
+  const today = count((d) => d === 0);
+  if (late) return { num: late, label: "late", color: LATE, extra: today ? today + " due today" : "" };
+  if (today) return { num: today, label: "due today", color: WHITE, extra: "" };
+  return { num: count((d) => d <= 7), label: "this week", color: WHITE, extra: "" };
+}
+
 function addText(parent, text, font, color) {
   const t = parent.addText(text);
   t.font = font;
   if (color) t.textColor = color;
   t.lineLimit = 1;
   return t;
+}
+
+function column(parent) {
+  const c = parent.addStack();
+  c.layoutVertically();
+  return c;
+}
+
+function addIcon(parent, name, size, color) {
+  const icon = parent.addImage(SFSymbol.named(name).image);
+  icon.imageSize = new Size(size, size);
+  icon.tintColor = color;
+}
+
+function addPill(parent, due) {
+  const text = dueLabel(due);
+  if (!text) return;
+  const days = daysUntil(due);
+  const [bg, ink] = PILL[days < 0 ? "late" : days === 0 ? "today" : "later"];
+  const pill = parent.addStack();
+  pill.backgroundColor = new Color(bg);
+  pill.cornerRadius = 8;
+  pill.setPadding(3, 7, 3, 7);
+  addText(pill, text, Font.semiboldRoundedSystemFont(11), new Color(ink));
+}
+
+// One assignment: course color bar, title, and when it's due
+function addTask(parent, item, wide) {
+  const row = parent.addStack();
+  row.centerAlignContent();
+  const bar = row.addStack();
+  bar.size = new Size(4, 28);
+  bar.cornerRadius = 2;
+  bar.backgroundColor = courseColor(item.course);
+  bar.addSpacer();
+  row.addSpacer(8);
+  const words = column(row);
+  addText(words, item.title, Font.semiboldRoundedSystemFont(13), WHITE);
+  const late = (daysUntil(item.due) ?? 0) < 0;
+  addText(words, wide ? item.course : dueLabel(item.due) || "No due date", Font.mediumRoundedSystemFont(11), late && !wide ? LATE : SOFT);
+  if (wide) {
+    row.addSpacer(8);
+    row.addSpacer();
+    addPill(row, item.due);
+  }
+}
+
+function addHeadline(parent, head, size) {
+  addText(parent, String(head.num), Font.heavyRoundedSystemFont(size), head.color);
+  addText(parent, head.label, Font.semiboldRoundedSystemFont(13), head.color);
+}
+
+function addCaughtUp(w) {
+  w.addSpacer();
+  const row = w.addStack();
+  row.centerAlignContent();
+  addIcon(row, "checkmark.circle.fill", 30, new Color("#34d399"));
+  row.addSpacer(9);
+  const words = column(row);
+  addText(words, "All done", Font.boldRoundedSystemFont(16), WHITE);
+  addText(words, "Nothing due", Font.mediumRoundedSystemFont(12), SOFT);
+  w.addSpacer();
 }
 
 function notReady(data) {
@@ -98,62 +185,118 @@ function notReady(data) {
 function buildWidget(data, family) {
   const w = new ListWidget();
   w.refreshAfterDate = new Date(Date.now() + 30 * 60 * 1000);
-  const lock = family.startsWith("accessory");
+  if (TRACKER) w.url = TRACKER;
   const items = data.items || [];
 
+  if (family.startsWith("accessory")) {
+    buildLockScreen(w, data, items, family);
+    return w;
+  }
+
+  const glow = new LinearGradient();
+  glow.colors = [new Color("#4f46e5"), new Color("#312e81"), new Color("#111433")];
+  glow.locations = [0, 0.45, 1];
+  glow.startPoint = new Point(0, 0);
+  glow.endPoint = new Point(1, 1);
+  w.backgroundGradient = glow;
+  w.setPadding(14, 15, 14, 15);
+
   if (!data.linked) {
-    if (!lock) w.backgroundColor = BG;
-    addText(w, "Assignments", Font.boldSystemFont(13), lock ? null : INK);
-    addText(w, notReady(data), Font.systemFont(12), lock ? null : MUTED).lineLimit = 4;
+    addIcon(w, data.offline ? "wifi.slash" : "link", 24, WHITE);
+    w.addSpacer(8);
+    addText(w, notReady(data), Font.semiboldRoundedSystemFont(13), WHITE).lineLimit = 5;
+    return w;
+  }
+  if (!items.length) {
+    addCaughtUp(w);
     return w;
   }
 
-  if (family === "accessoryInline") {
-    addText(w, summary(items), Font.systemFont(12));
-    return w;
-  }
-  if (family === "accessoryCircular") {
-    const soon = items.filter((i) => daysUntil(i.due) !== null && daysUntil(i.due) <= 0).length;
-    addText(w, String(soon), Font.boldSystemFont(22)).centerAlignText();
-    addText(w, "due", Font.systemFont(10)).centerAlignText();
-    return w;
-  }
-  if (family === "accessoryRectangular") {
-    addText(w, summary(items), Font.boldSystemFont(13));
-    for (const i of items.slice(0, 2)) addText(w, i.title, Font.systemFont(12));
-    return w;
-  }
-
-  const small = family === "small";
-  const max = small ? 3 : family === "medium" ? 4 : 10;
-  w.backgroundColor = BG;
-  w.setPadding(14, 14, 12, 14);
-
-  const late = items.some((i) => daysUntil(i.due) !== null && daysUntil(i.due) < 0);
-  addText(w, summary(items) + (data.offline ? " (offline)" : ""), Font.boldSystemFont(small ? 13 : 15), late ? LATE : ACCENT).minimumScaleFactor = 0.7;
-  w.addSpacer(7);
-
-  for (const i of items.slice(0, max)) {
-    const color = (daysUntil(i.due) ?? 0) < 0 ? LATE : MUTED;
-    if (small) {
-      addText(w, i.title, Font.semiboldSystemFont(12), INK);
-      addText(w, dueLabel(i.due) || "No due date", Font.systemFont(10), color);
-    } else {
-      const row = w.addStack();
-      row.centerAlignContent();
-      addText(row, i.title, Font.semiboldSystemFont(13), INK);
-      row.addSpacer();
-      addText(row, dueLabel(i.due), Font.mediumSystemFont(12), color);
-    }
-    w.addSpacer(small ? 3 : 6);
-  }
-  if (!items.length) addText(w, "You're all caught up.", Font.systemFont(13), MUTED);
-  w.addSpacer();
-  if (!small && items.length > max) addText(w, "+" + (items.length - max) + " more", Font.systemFont(11), MUTED);
+  const head = headline(items);
+  if (family === "small") buildSmall(w, items, head, data.offline);
+  else if (family === "medium") buildMedium(w, items, head, data.offline);
+  else buildLarge(w, items, head, data.offline);
   return w;
 }
 
-// Opening the script (or tapping the widget) shows the full list
+function buildSmall(w, items, head, offline) {
+  const top = w.addStack();
+  top.centerAlignContent();
+  addText(top, String(head.num), Font.heavyRoundedSystemFont(38), head.color);
+  top.addSpacer(7);
+  const words = column(top);
+  addText(words, head.label, Font.boldRoundedSystemFont(14), head.color).minimumScaleFactor = 0.7;
+  if (head.extra) addText(words, head.extra, Font.mediumRoundedSystemFont(11), SOFT).minimumScaleFactor = 0.7;
+  top.addSpacer();
+  if (offline) addIcon(top, "wifi.slash", 12, SOFT);
+  w.addSpacer();
+  addTask(w, items[0], false);
+  if (items[1]) {
+    w.addSpacer(8);
+    addTask(w, items[1], false);
+  }
+}
+
+function buildMedium(w, items, head, offline) {
+  const row = w.addStack();
+  const left = column(row);
+  left.size = new Size(84, 0);
+  addHeadline(left, head, 44);
+  if (head.extra) addText(left, head.extra, Font.mediumRoundedSystemFont(11), SOFT);
+  left.addSpacer();
+  if (offline) addIcon(left, "wifi.slash", 13, SOFT);
+  else if (items.length > 3) addText(left, "+" + (items.length - 3) + " more", Font.mediumRoundedSystemFont(11), SOFT);
+  row.addSpacer(12);
+  const list = column(row);
+  list.addSpacer();
+  items.slice(0, 3).forEach((item, n) => {
+    if (n) list.addSpacer(11);
+    addTask(list, item, true);
+  });
+  list.addSpacer();
+}
+
+function buildLarge(w, items, head, offline) {
+  const top = w.addStack();
+  top.centerAlignContent();
+  addText(top, String(head.num), Font.heavyRoundedSystemFont(44), head.color);
+  top.addSpacer(9);
+  const words = column(top);
+  addText(words, head.label, Font.boldRoundedSystemFont(17), head.color);
+  if (head.extra) addText(words, head.extra, Font.mediumRoundedSystemFont(12), SOFT);
+  top.addSpacer();
+  if (offline) addIcon(top, "wifi.slash", 15, SOFT);
+  else addText(top, new Date().toLocaleDateString("en-US", { weekday: "short", month: "short", day: "numeric" }), Font.semiboldRoundedSystemFont(13), SOFT);
+  w.addSpacer(12);
+  const max = Device.screenSize().height < 800 ? 5 : 6; // smaller iPhones have shorter widgets
+  items.slice(0, max).forEach((item, n) => {
+    if (n) w.addSpacer(12);
+    addTask(w, item, true);
+  });
+  w.addSpacer();
+  if (items.length > max) addText(w, "+" + (items.length - max) + " more", Font.mediumRoundedSystemFont(12), SOFT);
+}
+
+// Lock Screen widgets take their colors from the wallpaper, so only the text is set here
+function buildLockScreen(w, data, items, family) {
+  if (!data.linked) {
+    addText(w, family === "accessoryCircular" ? "?" : notReady(data), Font.systemFont(12)).lineLimit = 3;
+    return;
+  }
+  if (family === "accessoryInline") {
+    addText(w, summary(items), Font.systemFont(12));
+  } else if (family === "accessoryCircular") {
+    w.addAccessoryWidgetBackground = true;
+    const soon = items.filter((i) => daysUntil(i.due) !== null && daysUntil(i.due) <= 0).length;
+    addText(w, String(soon), Font.heavyRoundedSystemFont(22)).centerAlignText();
+    addText(w, "due", Font.mediumRoundedSystemFont(10)).centerAlignText();
+  } else {
+    addText(w, summary(items), Font.boldRoundedSystemFont(13));
+    for (const i of items.slice(0, 2)) addText(w, i.title, Font.regularRoundedSystemFont(12));
+  }
+}
+
+// Running the script inside Scriptable shows the full list
 async function showList(data) {
   const table = new UITable();
   table.showSeparators = true;
