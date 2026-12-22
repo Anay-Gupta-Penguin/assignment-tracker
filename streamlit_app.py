@@ -11,10 +11,12 @@ import html
 import io
 import json
 import re
+import secrets
 import threading
 import urllib.request
 import uuid
 from datetime import datetime, date, timedelta, time
+from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple, Union
 
 import pandas as pd
@@ -46,6 +48,14 @@ def is_admin_user(email: str) -> bool:
 # Central Feature Release & Visibility Registry
 # -----------------------
 FEATURE_REGISTRY: Dict[str, Dict[str, str]] = {
+    "home_widget": {
+        "name": "iPhone & iPad Widget",
+        "version": "4.3",
+        "default_status": "admin_only",
+        "location_hint": "Widget button in the top toolbar",
+        "beta_summary": "See your assignments on your Home Screen or Lock Screen, using the free Scriptable app.",
+        "release_summary": "You can now put your assignments on your iPhone or iPad Home Screen. Tap Widget at the top to set it up!",
+    },
     "shs_bell_schedule": {
         "name": "SHS Bell Schedule & Live Rotation",
         "version": "4.0",
@@ -540,6 +550,20 @@ div[data-testid="stDateInputField"] button {
 div[data-testid="stTextAreaRootElement"] textarea { border: none !important; }
 .stApp input::placeholder, .stApp textarea::placeholder,
 div[data-testid="stDialog"] input::placeholder { color: var(--text-muted) !important; opacity: 1; }
+/* Streamlit only shows the copy button on hover, which phones don't have */
+div[data-testid="stCode"] > div:has(button) { opacity: 1 !important; visibility: visible !important; }
+div[data-testid="stCode"] button {
+    opacity: 1 !important;
+    transform: none !important;
+    visibility: visible !important;
+    background-color: var(--accent) !important;
+    color: var(--on-accent-text) !important;
+    border-radius: 6px !important;
+}
+div[data-testid="stCode"] button svg { color: var(--on-accent-text) !important; }
+div[data-testid="stCode"] pre { background-color: var(--input-bg) !important; }
+div[data-testid="stCode"] code { color: var(--text-primary) !important; }
+div[data-testid="stMarkdownContainer"] a { color: var(--accent-readable) !important; }
 div[data-testid="stSelectboxVirtualDropdown"] {
     background-color: var(--popover-bg) !important;
     color: var(--text-primary) !important;
@@ -1739,6 +1763,16 @@ def init_db_once():
                 created_at TEXT NOT NULL
             );
         """))
+        conn.execute(text("""
+            CREATE TABLE IF NOT EXISTS widget_links (
+                device_id TEXT PRIMARY KEY,
+                pair_code TEXT UNIQUE,
+                user_id TEXT,
+                created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+                linked_at TIMESTAMPTZ,
+                last_seen TIMESTAMPTZ
+            );
+        """))
 
     for alter_sql in [
         "ALTER TABLE feedback ADD COLUMN IF NOT EXISTS is_read_admin INTEGER DEFAULT 0;",
@@ -2135,7 +2169,7 @@ def clear_all_session_caches():
         "cfg_seen_updates", "cfg_seen_releases", "cfg_theme", "cfg_shs",
         "_ai_plan_result", "_undo_slot_state", "_hydrated_uid",
         "_pending_edit_aid", "_global_feature_statuses",
-        "_all_registered_features", "_open_feedback_prefill",
+        "_all_registered_features", "_open_feedback_prefill", "_widget_script",
     ]:
         st.session_state.pop(k, None)
 
@@ -3510,6 +3544,85 @@ def show_edit_assignment_dialog(user_id: str, aid: str, prio_mode: str):
             safe_rerun("app")
 
 
+# -----------------------
+# Home Screen Widget (Scriptable script + the server in widget-api/)
+# -----------------------
+WIDGET_SETUP_MINUTES = 60  # keep in step with SETUP_MINUTES in widget-api/api/widget.py
+WIDGET_SCRIPT_PATH = Path(__file__).parent / "widget" / "assignment_widget.js"
+
+
+def get_widget_api_url() -> str:
+    try:
+        url = str(st.secrets.get("WIDGET_API_URL", "")).strip().rstrip("/")
+    except Exception:
+        return ""
+    return url if url.startswith("https://") else ""
+
+
+def create_widget_script(user_id: str) -> str:
+    """Build this student's copy of the widget script, with a setup key that works once."""
+    setup_key = secrets.token_hex(16)
+    with engine.begin() as conn:
+        conn.execute(text("DELETE FROM widget_links WHERE user_id = :uid AND linked_at IS NULL"), {"uid": user_id})
+        conn.execute(
+            text("INSERT INTO widget_links (device_id, pair_code, user_id) VALUES (:d, :code, :uid)"),
+            {"d": f"setup-{uuid.uuid4()}", "code": setup_key, "uid": user_id},
+        )
+    script = WIDGET_SCRIPT_PATH.read_text(encoding="utf-8")
+    return script.replace("__API_URL__", json.dumps(get_widget_api_url())).replace("__SETUP_KEY__", json.dumps(setup_key))
+
+
+def get_linked_widgets(user_id: str) -> List[Dict[str, Any]]:
+    with engine.connect() as conn:
+        rows = conn.execute(
+            text("SELECT device_id, linked_at, last_seen FROM widget_links WHERE user_id = :uid AND linked_at IS NOT NULL ORDER BY linked_at DESC"),
+            {"uid": user_id},
+        ).mappings().all()
+    return [dict(r) for r in rows]
+
+
+def on_unlink_widget(user_id: str, device_id: str) -> None:
+    with engine.begin() as conn:
+        conn.execute(text("DELETE FROM widget_links WHERE device_id = :d AND user_id = :uid"), {"d": device_id, "uid": user_id})
+
+
+@dialog_decorator("Home Screen Widget")
+def show_widget_dialog(user_id: str, email: str):
+    render_feature_stage_header("home_widget", user_id, email)
+    if not get_widget_api_url():
+        st.info("The widget server isn't connected yet. Follow the steps in widget-api/README.md, then come back here.")
+        return
+
+    st.markdown(
+        "See your assignments on your iPhone or iPad. Do these steps on that device:\n\n"
+        "1. Install the free [Scriptable](https://apps.apple.com/us/app/scriptable/id1405459188) app.\n"
+        "2. Tap **Get My Script**, then tap the copy button in the corner of the box.\n"
+        "3. In Scriptable, tap **+**, paste, and tap the play button. Your assignments should show up.\n"
+        "4. Add a Scriptable widget to your Home Screen. Touch and hold it, tap **Edit Widget**, and choose your script."
+    )
+    if st.button("Get My Script", key="get_widget_script_btn", use_container_width=True):
+        st.session_state["_widget_script"] = create_widget_script(user_id)
+    if st.session_state.get("_widget_script"):
+        st.caption(f"This copy is just for you. It works on one device and has to be run within {WIDGET_SETUP_MINUTES} minutes.")
+        with st.container(height=180):
+            st.code(st.session_state["_widget_script"], language="javascript")
+
+    linked = get_linked_widgets(user_id)
+    if linked:
+        st.markdown("**Your linked devices**")
+        for w in linked:
+            seen = w.get("last_seen") or w["linked_at"]
+            try:
+                seen = seen.astimezone(get_local_now().tzinfo)
+            except Exception:
+                pass
+            c1, c2 = st.columns([3, 1.2])
+            with c1:
+                st.markdown(f"<span class='sched-item-text'>Last updated {seen.strftime('%b %d, %I:%M %p')}</span>", unsafe_allow_html=True)
+            with c2:
+                st.button("Unlink", key=f"unlink_widget_{w['device_id'][:12]}", on_click=on_unlink_widget, args=(user_id, w["device_id"]), use_container_width=True)
+
+
 @dialog_decorator("Manage Courses")
 def show_manage_courses_dialog(user_id: str):
     courses = list(get_courses_cached(user_id))
@@ -4194,6 +4307,10 @@ def main():
     if is_admin_user(email):
         toolbar_specs.append(("releases", "Releases", "top_releases_btn"))
     toolbar_specs.append(("courses", "Courses", "top_courses_btn"))
+    # Everyone else sees the button only once the widget server is connected
+    widget_enabled = is_feature_enabled_for_user("home_widget", email) and (bool(get_widget_api_url()) or is_admin_user(email))
+    if widget_enabled:
+        toolbar_specs.append(("widget", "Widget", "top_widget_btn"))
     if prio_scales_enabled:
         prio_lbl = "Priority 🧪" if (is_feature_in_beta("custom_priority_scales") and not is_admin_user(email)) else "Priority"
         toolbar_specs.append(("prio", prio_lbl, "top_prio_btn"))
@@ -4264,6 +4381,9 @@ def main():
         show_edit_assignment_dialog(user_id, pending_edit_aid, user_prio_mode)
     elif clicked_actions.get("courses"):
         show_manage_courses_dialog(user_id)
+    elif clicked_actions.get("widget") and widget_enabled:
+        st.session_state.pop("_widget_script", None)
+        show_widget_dialog(user_id, email)
     elif clicked_actions.get("prio") and prio_scales_enabled:
         show_prio_config_dialog(user_id, email)
     elif clicked_actions.get("theme") and theme_enabled:
