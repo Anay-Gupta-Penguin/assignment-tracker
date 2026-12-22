@@ -13,6 +13,7 @@ import json
 import re
 import secrets
 import threading
+import traceback
 import uuid
 from datetime import datetime, date, timedelta, time
 from pathlib import Path
@@ -20,6 +21,7 @@ from typing import Any, Callable, Dict, List, Optional, Tuple, Union
 
 import pandas as pd
 import streamlit as st
+import streamlit.components.v1 as components
 from sqlalchemy import create_engine, text
 
 st.set_page_config(
@@ -54,6 +56,14 @@ FEATURE_REGISTRY: Dict[str, Dict[str, str]] = {
         "location_hint": "Widget button in the top toolbar",
         "beta_summary": "See your assignments and classes on your Home Screen or Lock Screen, using the free Scriptable app.",
         "release_summary": "You can now put your assignments and class schedule on your iPhone or iPad Home Screen. Tap Widget at the top to set it up!",
+    },
+    "assignments_app": {
+        "name": "New Assignments View",
+        "version": "4.3",
+        "default_status": "admin_only",
+        "location_hint": "Assignments tab",
+        "beta_summary": "A faster Assignments tab with list, board, and calendar views.",
+        "release_summary": "The Assignments tab is now faster, with list, board, and calendar views. Drag cards on the board to change their status!",
     },
     "shs_bell_schedule": {
         "name": "SHS Bell Schedule & Live Rotation",
@@ -695,6 +705,27 @@ label[data-testid="stRadioOption"][data-selected="true"] p { color: var(--on-acc
     margin-bottom: 10px;
 }
 
+/* Toolbar: each button is as wide as its label, and extra buttons go on a new line */
+.stApp div[data-testid="stHorizontalBlock"]:has(.st-key-top_add_btn):not(:has(.header-brand-box)) {
+    flex-wrap: wrap !important;
+    justify-content: flex-end;
+    gap: 7px !important;
+}
+.stApp div[data-testid="stHorizontalBlock"]:has(.st-key-top_add_btn):not(:has(.header-brand-box)) > div[data-testid="stColumn"] {
+    flex: 0 0 auto !important;
+    width: auto !important;
+    min-width: 0 !important;
+}
+.stApp div[data-testid="stHorizontalBlock"]:has(.st-key-top_add_btn):not(:has(.header-brand-box)) .stButton button {
+    padding: 6px 13px !important;
+    min-height: 36px !important;
+    font-size: 0.84rem !important;
+}
+.stApp div[data-testid="stHorizontalBlock"]:has(.st-key-top_add_btn):not(:has(.header-brand-box)) .stButton button p { white-space: nowrap; font-size: inherit !important; }
+@media (max-width: 640px) {
+    .stApp div[data-testid="stHorizontalBlock"]:has(.st-key-top_add_btn):not(:has(.header-brand-box)) { justify-content: flex-start; }
+}
+
 /* Streamlit pulls text up by 1rem, which would cancel the space at the bottom of a card */
 div[data-testid="stMarkdownContainer"]:has(.card-footer-row),
 div[data-testid="stMarkdownContainer"]:has(.card-badge) { margin-bottom: 0 !important; }
@@ -1006,8 +1037,8 @@ div[data-testid="stExpander"] details { border-color: var(--card-border) !import
     .main .block-container { padding-top: 0.5rem !important; padding-left: 0.45rem !important; padding-right: 0.45rem !important; }
     .app-title { font-size: 1.25rem !important; }
     .app-subtitle { font-size: 0.73rem !important; }
-    div[data-testid="stHorizontalBlock"]:not(:has(.card-task-title, .stack-on-phone)) { flex-wrap: nowrap !important; gap: 4px !important; }
-    div[data-testid="stHorizontalBlock"]:not(:has(.card-task-title, .stack-on-phone)) > div[data-testid="stColumn"] { min-width: 0 !important; }
+    div[data-testid="stHorizontalBlock"]:not(:has(.card-task-title, .stack-on-phone, .header-brand-box)) { flex-wrap: nowrap !important; gap: 4px !important; }
+    div[data-testid="stHorizontalBlock"]:not(:has(.card-task-title, .stack-on-phone, .header-brand-box)) > div[data-testid="stColumn"] { min-width: 0 !important; }
     div[data-testid="stRadio"] > div[role="radiogroup"] { padding: 4px !important; gap: 4px !important; margin-bottom: 12px !important; }
     div[data-testid="stRadio"] > div[role="radiogroup"] > label { padding: 6px 10px !important; }
     div[data-testid="stRadio"] > div[role="radiogroup"] > label p { font-size: 0.75rem !important; }
@@ -1595,7 +1626,8 @@ def safe_html(value: Any) -> str:
     return html.escape(str(value or "")).replace("\r", "").replace("\n", "<br/>")
 
 
-def get_course_badge_html(course_name: str, is_light: bool = False) -> str:
+def get_course_colors(course_name: str, is_light: bool = False) -> Tuple[str, str, str]:
+    """Background, text, and border colors for a course."""
     c = str(course_name or "GENERAL").strip().upper()
     if is_light:
         if any(k in c for k in ["MATH", "CALC", "STAT", "ALG", "GEO"]):
@@ -1627,7 +1659,12 @@ def get_course_badge_html(course_name: str, is_light: bool = False) -> str:
             bg, fg, border = "#1e293b", "#e2e8f0", "#475569"
         else:
             bg, fg, border = "#0c4a6e", "#7dd3fc", "#0284c7"
+    return bg, fg, border
 
+
+def get_course_badge_html(course_name: str, is_light: bool = False) -> str:
+    c = str(course_name or "GENERAL").strip().upper()
+    bg, fg, border = get_course_colors(c, is_light)
     return (
         f"<span style='background-color:{bg}; color:{fg} !important; border:1.5px solid {border}; "
         f"padding:3px 9px; border-radius:6px; font-weight:800; font-size:0.73rem; letter-spacing:0.03em; "
@@ -3365,6 +3402,10 @@ def render_task_cards(df_sorted: pd.DataFrame, user_prio_mode: str, is_light: bo
 
 @fragment_decorator
 def render_assignment_grid_fragment(user_id: str, view_filter: str, user_prio_mode: str, is_light: bool, key_prefix: str):
+    render_assignment_grid(user_id, view_filter, user_prio_mode, is_light, key_prefix)
+
+
+def render_assignment_grid(user_id: str, view_filter: str, user_prio_mode: str, is_light: bool, key_prefix: str) -> None:
     df_all = get_assignments_cached(user_id)
     if view_filter == "all":
         df_grid = df_all[df_all["status"] != "Done"]
@@ -3390,6 +3431,80 @@ def render_assignment_grid_fragment(user_id: str, view_filter: str, user_prio_mo
                 render_task_cards(df_group, user_prio_mode, is_light, key_prefix)
     else:
         render_task_cards(df_sorted, user_prio_mode, is_light, key_prefix)
+
+
+# -----------------------
+# New Assignments view: an HTML, CSS, and JavaScript page in frontend/assignments/
+# -----------------------
+assignments_component = components.declare_component("assignments_app", path=str(Path(__file__).parent / "frontend" / "assignments"))
+
+
+def apply_assignments_app_changes(user_id: str) -> None:
+    """Save the changes the page has sent. It resends each one until it sees the matching ack."""
+    value = st.session_state.get("assignments_app_component")
+    changes = value.get("changes") if isinstance(value, dict) else None
+    last_saved = st.session_state.get("_assignments_app_ack", 0)
+    for change in changes if isinstance(changes, list) else []:
+        n = change.get("n") if isinstance(change, dict) else None
+        if not isinstance(n, int) or n <= last_saved:
+            continue
+        last_saved = n
+        st.session_state["_assignments_app_ack"] = n
+        # Only this student's own assignments are in the table, so another id is ignored
+        df_all = get_assignments_cached(user_id)
+        row = df_all[df_all["id"] == str(change.get("id"))]
+        if row.empty:
+            continue
+        rec, status = row.iloc[0].to_dict(), change.get("status")
+        if change.get("action") == "edit":
+            st.session_state["_pending_edit_aid"] = rec["id"]
+        elif change.get("action") == "status" and status in STATUS_OPTIONS and status != rec.get("status"):
+            rec["prev_status"] = rec.get("status") if status == "Done" else status
+            rec["status"] = status
+            upsert_assignments([rec])
+            sync_card_widgets(rec["id"], status)
+
+
+def _render_assignments_app(user_id: str, email: str, user_prio_mode: str, is_light: bool, theme_css: str) -> None:
+    apply_assignments_app_changes(user_id)
+    if st.session_state.get("_pending_edit_aid"):
+        safe_rerun("app")
+
+    df_all = sort_tasks(get_assignments_cached(user_id))
+    df_open, df_done = df_all[df_all["status"] != "Done"], df_all[df_all["status"] == "Done"]
+    tasks = []
+    for row in pd.concat([df_open, df_done.tail(30)]).to_dict("records"):
+        due = parse_date_iso_or_empty(row.get("due_date"))
+        course = str(row.get("course") or "GENERAL").upper()
+        tasks.append({
+            "id": str(row["id"]), "title": str(row.get("title") or "Untitled"), "course": course,
+            "color": get_course_colors(course, is_light)[2], "type": str(row.get("atype") or "Homework"),
+            "due": due.isoformat() if due else "", "status": str(row.get("status") or "Not Started"),
+            "priority": format_priority_display(priority_to_int(row.get("priority")), user_prio_mode),
+            "eta": str(row.get("eta") or "").strip(), "notes": str(row.get("notes") or "").strip(),
+        })
+    assignments_component(
+        data={
+            "tasks": tasks, "today": get_local_now().date().isoformat(), "light": is_light,
+            "ack": st.session_state.get("_assignments_app_ack", 0),
+            "theme": {k: v.strip() for k, v in re.findall(r"--([a-z-]+):\s*([^;{}]+);", theme_css)},
+        },
+        key="assignments_app_component",
+        default=None,
+    )
+
+
+@fragment_decorator
+def render_assignments_app_fragment(user_id: str, email: str, user_prio_mode: str, is_light: bool, theme_css: str):
+    render_feature_stage_header("assignments_app", user_id, email)
+    if st.toggle("Classic view", key="assignments_classic_view"):
+        render_assignment_grid(user_id, "all", user_prio_mode, is_light, "reg_")
+        return
+    try:
+        _render_assignments_app(user_id, email, user_prio_mode, is_light, theme_css)
+    except Exception as exc:
+        report_feature_error("assignments_app", f"{type(exc).__name__}: {exc}", traceback.format_exc(), email)
+        render_assignment_grid(user_id, "all", user_prio_mode, is_light, "reg_")
 
 
 @fragment_decorator
@@ -3848,7 +3963,8 @@ def main():
 
     theme_cfg = get_theme_cached(user_id) if theme_enabled else dict(DEFAULT_THEME_CONFIG)
     is_light = (theme_cfg.get("mode", "Dark") == "Light")
-    st.markdown(build_theme_css(theme_cfg), unsafe_allow_html=True)
+    theme_css = build_theme_css(theme_cfg)
+    st.markdown(theme_css, unsafe_allow_html=True)
 
     user_prio_mode = (get_prio_cached(user_id) or "Low / Medium / High") if prio_scales_enabled else "Low / Medium / High"
     shs_cfg = get_shs_cached(user_id)
@@ -3900,7 +4016,7 @@ def main():
         "Inbox" if is_admin_user(email) else (f"Feedback ({unread_fb_count})" if unread_fb_count > 0 else "Feedback")
     )
 
-    toolbar_specs: List[Tuple[str, str, str]] = [("add", "+ Task", "top_add_btn")]
+    toolbar_specs: List[Tuple[str, str, str]] = [("add", "\\+ Task", "top_add_btn")]
     if is_admin_user(email):
         toolbar_specs.append(("releases", "Releases", "top_releases_btn"))
     toolbar_specs.append(("courses", "Courses", "top_courses_btn"))
@@ -4013,7 +4129,9 @@ def main():
         st.session_state.pop("main_workspace_nav", None)
     active_view = st.radio("Workspace Navigation", nav_options, horizontal=True, label_visibility="collapsed", key="main_workspace_nav")
 
-    if active_view == "Assignments":
+    if active_view == "Assignments" and is_feature_enabled_for_user("assignments_app", email):
+        render_assignments_app_fragment(user_id, email, user_prio_mode, is_light, theme_css)
+    elif active_view == "Assignments":
         render_assignment_grid_fragment(user_id, "all", user_prio_mode, is_light, "reg_")
     elif active_view == "Tests & Quizzes":
         render_assignment_grid_fragment(user_id, "tests", user_prio_mode, is_light, "tst_")
