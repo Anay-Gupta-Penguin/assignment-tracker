@@ -530,6 +530,8 @@ div[data-testid="stDialog"] div[role="dialog"] {
     border: 1.5px solid var(--card-border) !important;
 }
 
+div[data-testid="stDialog"] div[data-testid="stCaptionContainer"],
+div[data-testid="stDialog"] div[data-testid="stCaptionContainer"] p { color: var(--text-secondary) !important; opacity: 1 !important; }
 /* Newer Streamlit versions use different HTML for these widgets, so they need their own rules */
 div[data-testid="stDialog"] section[role="dialog"] {
     background-color: var(--popover-bg) !important;
@@ -558,6 +560,7 @@ div[data-testid="stDateInputField"] button {
 }
 div[data-testid="stTextAreaRootElement"] textarea { border: none !important; }
 .stApp input::placeholder, .stApp textarea::placeholder,
+div[data-testid="stDialog"] textarea::placeholder,
 div[data-testid="stDialog"] input::placeholder { color: var(--text-muted) !important; opacity: 1; }
 /* Streamlit only shows the copy button on hover, which phones don't have */
 div[data-testid="stCode"] > div:has(button) { opacity: 1 !important; visibility: visible !important; }
@@ -834,6 +837,26 @@ div[data-testid="stExpander"] details { border-color: var(--card-border) !import
     backdrop-filter: blur(10px);
     box-shadow: 0 2px 10px var(--shadow-color);
 }
+
+.announce-box {
+    background: var(--accent-soft);
+    border: 1.5px solid var(--accent-border);
+    border-radius: 10px;
+    padding: 10px 16px;
+    font-size: 0.92rem;
+    line-height: 1.45;
+    color: var(--text-primary) !important;
+    overflow-wrap: anywhere;
+}
+.announce-box b { margin-right: 6px; }
+.announce-important { background: rgba(244, 63, 94, 0.18); border-color: #f43f5e; }
+div[data-testid="stMarkdownContainer"]:has(.announce-box) { margin-bottom: 0 !important; }
+/* The message takes the room; Dismiss is only as wide as its label */
+.stApp div[data-testid="stHorizontalBlock"]:has(.announce-box) { flex-wrap: nowrap !important; gap: 8px !important; }
+.stApp div[data-testid="stHorizontalBlock"]:has(.announce-box) > div[data-testid="stColumn"] { flex: 1 1 0 !important; min-width: 0 !important; }
+.stApp div[data-testid="stHorizontalBlock"]:has(.announce-box) > div[data-testid="stColumn"]:last-child { flex: 0 0 auto !important; width: auto !important; }
+.stApp div[data-testid="stHorizontalBlock"]:has(.announce-box) .stButton button { padding: 6px 13px !important; min-height: 38px !important; font-size: 0.84rem !important; }
+.stApp div[data-testid="stHorizontalBlock"]:has(.announce-box) .stButton button p { white-space: nowrap; font-size: inherit !important; }
 
 .shs-day-pill {
     background: var(--accent);
@@ -1379,6 +1402,22 @@ def init_db_once():
             text("INSERT INTO app_settings (key, value) VALUES ('shs_calendar_url', :v) ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value"),
             {"v": get_default_shs_sheet_url()},
         )
+        conn.execute(text("""
+            CREATE TABLE IF NOT EXISTS announcements (
+                id TEXT PRIMARY KEY,
+                message TEXT NOT NULL,
+                important BOOLEAN NOT NULL DEFAULT FALSE,
+                created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+                expires_at TIMESTAMPTZ
+            );
+        """))
+        conn.execute(text("""
+            CREATE TABLE IF NOT EXISTS announcement_dismissals (
+                announcement_id TEXT NOT NULL REFERENCES announcements(id) ON DELETE CASCADE,
+                user_id TEXT NOT NULL,
+                PRIMARY KEY (announcement_id, user_id)
+            );
+        """))
 
     for alter_sql in [
         "ALTER TABLE feedback ADD COLUMN IF NOT EXISTS is_read_admin INTEGER DEFAULT 0;",
@@ -1781,7 +1820,7 @@ def clear_all_session_caches():
         "cfg_seen_updates", "cfg_seen_releases", "cfg_theme", "cfg_shs",
         "_ai_plan_result", "_undo_slot_state", "_hydrated_uid",
         "_pending_edit_aid", "_global_feature_statuses",
-        "_all_registered_features", "_open_feedback_prefill", "_widget_script",
+        "_all_registered_features", "_open_feedback_prefill", "_widget_script", "_dismissed_announcements",
     ]:
         st.session_state.pop(k, None)
 
@@ -3256,6 +3295,118 @@ def show_widget_dialog(user_id: str, email: str):
                 st.button("Unlink", key=f"unlink_widget_{w['device_id'][:12]}", on_click=on_unlink_widget, args=(user_id, w["device_id"]), use_container_width=True)
 
 
+# -----------------------
+# Announcements: posted by the admin, shown to everyone until they expire or are dismissed
+# -----------------------
+ANNOUNCEMENT_MAX_CHARS = 400
+ANNOUNCEMENT_LENGTHS = {"Rest of today": 0, "3 days": 3, "1 week": 7, "Until I remove it": None}
+
+
+@st.cache_data(ttl=60, show_spinner=False)
+def _load_announcements() -> List[Dict[str, Any]]:
+    with engine.connect() as conn:
+        rows = conn.execute(text(
+            "SELECT id, message, important, created_at, expires_at FROM announcements "
+            "WHERE expires_at IS NULL OR expires_at > now() ORDER BY important DESC, created_at DESC"
+        )).mappings().all()
+    return [dict(row) for row in rows]
+
+
+def get_active_announcements() -> List[Dict[str, Any]]:
+    # The list is reused for up to a minute, so check again for ones that just ended
+    now = datetime.now().astimezone()
+    return [item for item in _load_announcements() if not item["expires_at"] or item["expires_at"] > now]
+
+
+def post_announcement(email: str, message: str, important: bool, days: Optional[int]) -> bool:
+    message = str(message or "").strip()[:ANNOUNCEMENT_MAX_CHARS]
+    if not is_admin_user(email) or not message:
+        return False
+    expires_at = None
+    if days is not None:
+        # Ends at midnight, so "3 days" doesn't stop in the middle of a school day
+        last_day = get_local_now() + timedelta(days=days + 1)
+        expires_at = last_day.replace(hour=0, minute=0, second=0, microsecond=0)
+    with engine.begin() as conn:
+        conn.execute(
+            text("INSERT INTO announcements (id, message, important, expires_at) VALUES (:id, :m, :i, :e)"),
+            {"id": str(uuid.uuid4()), "m": message, "i": important, "e": expires_at},
+        )
+    _load_announcements.clear()
+    return True
+
+
+def on_remove_announcement(email: str, announcement_id: str) -> None:
+    if not is_admin_user(email):
+        return
+    with engine.begin() as conn:
+        conn.execute(text("DELETE FROM announcements WHERE id = :id"), {"id": announcement_id})
+    _load_announcements.clear()
+
+
+def _db_dismiss_announcement_worker(announcement_id: str, user_id: str) -> None:
+    with engine.begin() as conn:
+        conn.execute(
+            text("INSERT INTO announcement_dismissals (announcement_id, user_id) VALUES (:a, :u) ON CONFLICT DO NOTHING"),
+            {"a": announcement_id, "u": user_id},
+        )
+
+
+def on_dismiss_announcement(announcement_id: str, user_id: str) -> None:
+    st.session_state.setdefault("_dismissed_announcements", set()).add(announcement_id)
+    _run_bg_sql(_db_dismiss_announcement_worker, announcement_id, user_id)
+
+
+def render_announcements(user_id: str) -> None:
+    try:
+        active = get_active_announcements()
+        if active and "_dismissed_announcements" not in st.session_state:
+            with engine.connect() as conn:
+                rows = conn.execute(text("SELECT announcement_id FROM announcement_dismissals WHERE user_id = :u"), {"u": user_id}).all()
+            st.session_state["_dismissed_announcements"] = {row[0] for row in rows}
+    except Exception:
+        return  # A problem with announcements should never block someone's assignments
+    for item in active:
+        if item["id"] in st.session_state["_dismissed_announcements"]:
+            continue
+        c_msg, c_btn = st.columns([8, 1.3])
+        with c_msg:
+            label = "Important" if item["important"] else "Announcement"
+            st.markdown(
+                f"<div class='announce-box{' announce-important' if item['important'] else ''}'><b>{label}</b>{safe_html(item['message'])}</div>",
+                unsafe_allow_html=True,
+            )
+        with c_btn:
+            st.button("Dismiss", key=f"dismiss_ann_{item['id']}", on_click=on_dismiss_announcement, args=(item["id"], user_id), use_container_width=True)
+
+
+@dialog_decorator("Announcements")
+def show_announcements_dialog(email: str):
+    st.caption("Everyone who uses the tracker sees this at the top of the page until it ends or they dismiss it.")
+    with st.form("new_announcement_form"):
+        message = st.text_area("Message", max_chars=ANNOUNCEMENT_MAX_CHARS, placeholder="e.g. The tracker will be down tonight from 8 to 9 PM.")
+        length = st.selectbox("Show it for", list(ANNOUNCEMENT_LENGTHS), index=1)
+        important = st.checkbox("Important (red, and shown first)")
+        if st.form_submit_button("Post to Everyone", use_container_width=True):
+            if post_announcement(email, message, important, ANNOUNCEMENT_LENGTHS[length]):
+                safe_rerun("app")
+            else:
+                st.error("Write a message first.")
+
+    active = get_active_announcements()
+    if active:
+        st.markdown("**Showing now**")
+    for item in active:
+        c_msg, c_btn = st.columns([3, 1.2])
+        with c_msg:
+            ends = item["expires_at"]
+            # expires_at is midnight, so the last day it shows is the day before
+            until = f"Through {format_mdy((ends.astimezone(get_local_now().tzinfo) - timedelta(minutes=1)).date())}" if ends else "Until you remove it"
+            st.markdown(f"<div class='plan-slot-title'>{safe_html(item['message'])}</div><div class='plan-day-sub'>{until}</div>", unsafe_allow_html=True)
+        with c_btn:
+            st.button("Remove", key=f"remove_ann_{item['id']}", on_click=on_remove_announcement, args=(email, item["id"]), use_container_width=True)
+
+
 @dialog_decorator("Manage Courses")
 def show_manage_courses_dialog(user_id: str):
     courses = list(get_courses_cached(user_id))
@@ -4019,6 +4170,7 @@ def main():
     toolbar_specs: List[Tuple[str, str, str]] = [("add", "\\+ Task", "top_add_btn")]
     if is_admin_user(email):
         toolbar_specs.append(("releases", "Releases", "top_releases_btn"))
+        toolbar_specs.append(("announce", "Announce", "top_announce_btn"))
     toolbar_specs.append(("courses", "Courses", "top_courses_btn"))
     # Everyone else sees the button only once the widget server is connected
     widget_enabled = is_feature_enabled_for_user("home_widget", email) and (bool(get_widget_api_url()) or is_admin_user(email))
@@ -4073,6 +4225,8 @@ def main():
         sign_out_user()
         return
 
+    render_announcements(user_id)
+
     # Modal Routing
     pending_edit_aid = st.session_state.pop("_pending_edit_aid", None)
     prefill_fb = st.session_state.pop("_open_feedback_prefill", None)
@@ -4090,6 +4244,8 @@ def main():
         show_add_assignment_dialog(user_id, user_prio_mode)
     elif clicked_actions.get("releases") and is_admin_user(email):
         show_feature_release_panel_dialog(email)
+    elif clicked_actions.get("announce") and is_admin_user(email):
+        show_announcements_dialog(email)
     elif pending_edit_aid:
         show_edit_assignment_dialog(user_id, pending_edit_aid, user_prio_mode)
     elif clicked_actions.get("courses"):
