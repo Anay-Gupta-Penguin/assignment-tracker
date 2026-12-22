@@ -20,3 +20,9 @@ To check the server, open `https://your-project.vercel.app/api/widget`. It shoul
 ## Turn it on for everyone
 
 The Widget button starts out visible only to the admin. Try it on your own phone first. When it works, open **Releases** in the tracker and set **iPhone & iPad Widget** to Public Release.
+
+## Changing the widget later
+
+Everyone's phone downloads `public/widget.js` when the widget refreshes. Once a change to that file is merged into `main`, every widget updates itself. If a new version has an error, phones keep using the last one that worked.
+
+This also means anyone who can change this repo or the Vercel project can change what runs in Scriptable on everyone's phone. Turn on two-factor sign-in for both GitHub and Vercel.

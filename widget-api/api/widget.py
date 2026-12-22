@@ -12,7 +12,7 @@ How a phone gets linked, without a password:
 
 Every request sends the device key as "Authorization: Bearer <key>".
 
-GET  /api/widget                                    -> {"linked": true, "account": "...", "items": [...]}
+GET  /api/widget                                    -> {"linked": true, "account": "...", "items": [...], "schedule": [...]}
 POST /api/widget?action=claim   body {"setup": ..}  -> {"ok": true}
 POST /api/widget?action=done    body {"id": ..}     -> {"ok": true}
 """
@@ -22,15 +22,24 @@ from __future__ import annotations
 import json
 import os
 import re
+import sys
+import time
+from datetime import datetime, timedelta
 from http.server import BaseHTTPRequestHandler
 from urllib.parse import parse_qs, urlparse
+
+from zoneinfo import ZoneInfo
 
 import psycopg2
 import psycopg2.extras
 
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+import shs_schedule  # noqa: E402  (in the folder above this one)
+
 SETUP_MINUTES = 60  # keep in step with WIDGET_SETUP_MINUTES in streamlit_app.py
 MAX_BODY_BYTES = 4096
 DEVICE_RE = re.compile(r"[a-f0-9]{64}")
+SHEET_CACHE_SECONDS = 300
 SETUP_RE = re.compile(r"[a-f0-9]{32}")
 
 
@@ -74,6 +83,81 @@ def _claim(cur, device: str, setup: str) -> dict:
     return {"ok": True}
 
 
+_sheet_cache: dict = {}  # sheet address -> (time fetched, days)
+
+
+def _sheet_days(url: str) -> dict:
+    """School days from the Google Sheet, kept for a few minutes. Falls back to the last good copy."""
+    # Students can set this address themselves, so only ever contact Google Sheets
+    if not re.match(r"https://docs\.google\.com/spreadsheets/", url):
+        return {}
+    fetched, days = _sheet_cache.get(url, (0, {}))
+    if time.time() - fetched > SHEET_CACHE_SECONDS:
+        fresh = shs_schedule.fetch_sheet_map(url)
+        days = days if "__ERROR__" in fresh else fresh
+        _sheet_cache[url] = (time.time(), days)
+    return days
+
+
+def _minutes(clock: str) -> int:
+    t = datetime.strptime(clock, "%I:%M %p")
+    return t.hour * 60 + t.minute
+
+
+def _schedule(raw_config: str, default_sheet: str) -> list:
+    """Today plus the next two school days, so the widget still works after a day offline."""
+    try:
+        cfg = json.loads(raw_config or "{}")
+    except ValueError:
+        cfg = {}
+    cfg = cfg if isinstance(cfg, dict) else {}
+    lunches = cfg.get("lunches") or {letter: cfg.get("lunch", "L2") for letter in "ABCDX"}
+    sheet = _sheet_days(str(cfg.get("sheet_url") or default_sheet or "").strip())
+
+    today = datetime.now(ZoneInfo("America/New_York")).date()
+    days, upcoming = [], 0
+    for offset in range(21):
+        day = today + timedelta(days=offset)
+        info = shs_schedule.get_day_info(day, sheet)
+        in_school = info["letter"] not in ("NO SCHOOL", "WEEKEND")
+        if offset and not in_school:
+            continue
+        blocks = shs_schedule.build_bell_blocks(
+            info["letter"], info["schedule"], lunches.get(info["letter"], "L2"), cfg.get("periods") or {}, cfg.get("study_rooms") or {}
+        ) if in_school else []
+        days.append({
+            "date": day.isoformat(),
+            "letter": info["letter"],
+            "type": info["schedule"],
+            "note": info.get("note") or "",
+            "blocks": [
+                {"name": b["class_name"], "start": _minutes(b["start"]), "end": _minutes(b["end"]), "lunch": b["is_lunch"] == "1", "room": b["room"]}
+                for b in blocks
+            ],
+        })
+        upcoming += 1 if offset else 0
+        if upcoming == 2:
+            break
+    return days
+
+
+def _schedule_settings(cur, user_id: str):
+    """What _schedule needs from the database, or None when the bell schedule is turned off."""
+    cur.execute("SELECT to_regclass('app_settings') IS NOT NULL AS ready")
+    default_sheet = ""
+    if cur.fetchone()["ready"]:
+        cur.execute("SELECT value FROM app_settings WHERE key = 'shs_calendar_url'")
+        row = cur.fetchone()
+        default_sheet = row["value"] if row else ""
+    cur.execute("SELECT status FROM feature_flags WHERE feature_key = 'shs_bell_schedule'")
+    flag = cur.fetchone()
+    if flag and flag["status"] == "admin_only":
+        return None
+    cur.execute("SELECT notes FROM assignments WHERE user_id = %s AND title = '__SYSTEM_SHS_CONFIG__' LIMIT 1", (user_id,))
+    row = cur.fetchone()
+    return (row["notes"] if row else "", default_sheet)
+
+
 def _feed(cur, device: str) -> dict:
     user_id = _linked_user(cur, device)
     if not user_id:
@@ -98,7 +182,12 @@ def _feed(cur, device: str) -> dict:
         }
         for r in cur.fetchall()
     ]
-    return {"linked": True, "account": user["email"].split("@")[0] if user else "", "items": items}
+    return {
+        "linked": True,
+        "account": user["email"].split("@")[0] if user else "",
+        "items": items,
+        "schedule_settings": _schedule_settings(cur, user_id),
+    }
 
 
 def _done(cur, device: str, assignment_id: str) -> dict:
@@ -168,6 +257,13 @@ class handler(BaseHTTPRequestHandler):
                         reply = {"ok": False, "error": "unknown action"}
             finally:
                 conn.close()
+            settings = reply.pop("schedule_settings", None)
+            if settings:
+                # Runs after the database is closed, and never stops the assignments from loading
+                try:
+                    reply["schedule"] = _schedule(*settings)
+                except Exception as e:
+                    print(f"schedule error: {type(e).__name__}")
         except Exception as e:
             # Details go to the Vercel log; the reply never includes the database address
             print(f"widget error: {type(e).__name__}")
