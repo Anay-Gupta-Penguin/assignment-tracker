@@ -12,7 +12,6 @@ import io
 import json
 import re
 import threading
-import traceback
 import urllib.request
 import uuid
 from datetime import datetime, date, timedelta, time
@@ -35,7 +34,7 @@ try:
 except Exception:
     HAS_PIL = False
 
-CURRENT_APP_VERSION = "4.1"
+CURRENT_APP_VERSION = "4.2"
 ADMIN_EMAILS = {"30guptaa@simsburyschools.net"}
 
 
@@ -47,14 +46,6 @@ def is_admin_user(email: str) -> bool:
 # Central Feature Release & Visibility Registry
 # -----------------------
 FEATURE_REGISTRY: Dict[str, Dict[str, str]] = {
-    "due_soon": {
-        "name": "Due Soon Overview",
-        "version": "4.1",
-        "default_status": "released",
-        "location_hint": "Due Soon tab",
-        "beta_summary": "Homework, tests, and everything else due in the next 7 days, together in one list.",
-        "release_summary": "The Due Soon tab is now live. See everything overdue or due in the next 7 days in one place!",
-    },
     "shs_bell_schedule": {
         "name": "SHS Bell Schedule & Live Rotation",
         "version": "4.0",
@@ -67,7 +58,7 @@ FEATURE_REGISTRY: Dict[str, Dict[str, str]] = {
         "name": "AI Daily Action Plan & Auto-Scheduler",
         "version": "2.5",
         "default_status": "released",
-        "location_hint": "Schedule & AI Planner tab",
+        "location_hint": "Planner tab",
         "beta_summary": "Automatically schedules daily homework and study time slots around your weekly commitments and daily time caps.",
         "release_summary": "The Smart AI Daily Action Plan is now officially live!",
     },
@@ -96,6 +87,9 @@ FEATURE_REGISTRY: Dict[str, Dict[str, str]] = {
         "release_summary": "Custom 1–10 Priority Scales are now officially live!",
     },
 }
+
+# Old feature keys that may still be saved in the database but no longer exist in the app
+RETIRED_FEATURES = {"due_soon"}  # v4.1 tab, now part of Assignments
 
 FEATURE_STAGE_LABELS: Dict[str, str] = {
     "released": "🟢 Public Release (Live for Everyone)",
@@ -721,6 +715,41 @@ label[data-testid="stRadioOption"][data-selected="true"] p { color: var(--on-acc
 .due-stat-label { font-size: 0.78rem; font-weight: 700; color: var(--text-secondary) !important; }
 .due-stat-alert { border-color: #f43f5e; }
 
+.plan-hero {
+    background: var(--accent-soft);
+    border: 1.5px solid var(--accent-border);
+    border-radius: 14px;
+    padding: 16px 20px;
+    margin-bottom: 14px;
+}
+.plan-hero-title { font-size: 1.25rem; font-weight: 800; color: var(--text-primary) !important; }
+.plan-hero-sub { font-size: 0.88rem; font-weight: 600; color: var(--text-secondary) !important; margin-top: 2px; }
+.plan-bar { height: 8px; border-radius: 4px; background: var(--card-border); margin-top: 12px; overflow: hidden; }
+.plan-bar-fill { height: 100%; border-radius: 4px; background: var(--accent-readable); }
+div[data-testid="stColumn"] div[data-testid="stVerticalBlock"] > div > div[data-testid="stVerticalBlock"]:has(.plan-day-head),
+div[data-testid="stColumn"] div[data-testid="stVerticalBlock"] > div[data-testid="stVerticalBlock"]:has(.plan-day-head) {
+    background: var(--card-bg) !important;
+    border: 1.5px solid var(--card-border) !important;
+    border-radius: 14px !important;
+    padding: 14px 18px !important;
+}
+div[data-testid="stExpander"] details { border-color: var(--card-border) !important; }
+.plan-day-head { display: flex; align-items: baseline; justify-content: space-between; flex-wrap: wrap; gap: 4px 10px; }
+.plan-day-name { font-size: 1.02rem; font-weight: 800; color: var(--text-primary) !important; }
+.plan-day-sub, .plan-busy, .plan-slot-meta { font-size: 0.8rem; font-weight: 600; color: var(--text-muted) !important; }
+.plan-slot-title { font-size: 0.95rem; font-weight: 700; color: var(--text-primary) !important; line-height: 1.35; }
+.plan-slot-meta { margin-top: 4px; padding-bottom: 12px; line-height: 1.9; }
+.plan-day-head, .plan-busy { padding-bottom: 6px; }
+.plan-note {
+    background: var(--card-bg);
+    border: 1.5px solid var(--card-border);
+    border-radius: 12px;
+    padding: 12px 16px;
+    margin-bottom: 14px;
+    font-size: 0.85rem;
+    color: var(--text-primary) !important;
+}
+
 .section-heading {
     font-weight: 800;
     font-size: 1.08rem;
@@ -949,8 +978,8 @@ label[data-testid="stRadioOption"][data-selected="true"] p { color: var(--on-acc
     .main .block-container { padding-top: 0.5rem !important; padding-left: 0.45rem !important; padding-right: 0.45rem !important; }
     .app-title { font-size: 1.25rem !important; }
     .app-subtitle { font-size: 0.73rem !important; }
-    div[data-testid="stHorizontalBlock"]:not(:has(.card-task-title)) { flex-wrap: nowrap !important; gap: 4px !important; }
-    div[data-testid="stHorizontalBlock"]:not(:has(.card-task-title)) > div[data-testid="stColumn"] { min-width: 0 !important; }
+    div[data-testid="stHorizontalBlock"]:not(:has(.card-task-title, .stack-on-phone)) { flex-wrap: nowrap !important; gap: 4px !important; }
+    div[data-testid="stHorizontalBlock"]:not(:has(.card-task-title, .stack-on-phone)) > div[data-testid="stColumn"] { min-width: 0 !important; }
     div[data-testid="stRadio"] > div[role="radiogroup"] { padding: 4px !important; gap: 4px !important; margin-bottom: 12px !important; }
     div[data-testid="stRadio"] > div[role="radiogroup"] > label { padding: 6px 10px !important; }
     div[data-testid="stRadio"] > div[role="radiogroup"] > label p { font-size: 0.75rem !important; }
@@ -1746,7 +1775,7 @@ def get_all_registered_features(force_refresh: bool = False) -> Dict[str, Dict[s
             ).mappings().all()
         for r in rows:
             fk = str(r["feature_key"])
-            if fk not in merged and r.get("display_name"):
+            if fk not in merged and fk not in RETIRED_FEATURES and r.get("display_name"):
                 merged[fk] = {
                     "name": str(r.get("display_name") or fk),
                     "version": CURRENT_APP_VERSION,
@@ -2674,6 +2703,10 @@ def on_daily_slot_check(slot_key: str, task_title: str, slot_dict: Dict[str, Any
     st.session_state["_undo_slot_state"] = {"slot_key": slot_key, "title": task_title, "user_id": user_id, "time": get_local_now()}
 
 
+def on_refresh_plan() -> None:
+    st.session_state.pop("_ai_plan_result", None)
+
+
 def on_undo_daily_slot(user_id: str):
     undo_info = st.session_state.pop("_undo_slot_state", None)
     if undo_info:
@@ -3130,9 +3163,15 @@ def show_updates_dialog(user_id: str, email: str, is_first_time: bool = False):
         st.markdown(
             """
             <div class='update-card'>
-                <div style='margin-bottom:5px;'><span class='update-ver-badge'>v4.1 NEW</span> <b>Due Soon Tab, Search & Fixes</b></div>
+                <div style='margin-bottom:5px;'><span class='update-ver-badge'>v4.2 NEW</span> <b>Everything Due in One Place & a Friendlier Planner</b></div>
                 <div style='font-size:0.83rem; line-height:1.45;'>
-                    The new <b>Due Soon</b> tab shows homework, tests, and everything else that's overdue or due in the next 7 days. You can now search, filter by course, and sort in the assignment tabs. The planner now understands times like <i>1 hr 30 mins</i>, and cards update right away when you edit their status.
+                    <b>Assignments</b> now shows homework, tests, and everything else together, grouped by when it's due. The <b>Planner</b> has a new look that starts with today, shows your progress, and tells you when something doesn't fit.
+                </div>
+            </div>
+            <div class='update-card'>
+                <div style='margin-bottom:5px;'><span class='update-ver-badge'>v4.1</span> <b>Due Soon Tab, Search & Fixes</b></div>
+                <div style='font-size:0.83rem; line-height:1.45;'>
+                    Added a <b>Due Soon</b> view (now part of <b>Assignments</b>), plus search, a course filter, and sorting in the assignment tabs. The planner now understands times like <i>1 hr 30 mins</i>, and cards update right away when you edit their status.
                 </div>
             </div>
             <div class='update-card'>
@@ -3197,14 +3236,6 @@ def show_updates_dialog(user_id: str, email: str, is_first_time: bool = False):
 
     if st.button("Got it, Let's Go!" if is_first_time else "Close", key="dismiss_updates_modal_btn", use_container_width=True):
         _write_seen_updates(user_id, CURRENT_APP_VERSION)
-        # This dialog already announced this version's features, so skip the separate release popup
-        seen_rel = get_seen_releases_cached(user_id)
-        announced = [
-            fk for fk, meta in FEATURE_REGISTRY.items()
-            if meta["version"] == CURRENT_APP_VERSION and statuses.get(fk) == "released" and fk not in seen_rel
-        ]
-        if announced:
-            _write_seen_releases(user_id, seen_rel + announced)
         safe_rerun("app")
 
 
@@ -3521,8 +3552,32 @@ def sort_tasks(df_tasks: pd.DataFrame, sort_by: str = "Due date") -> pd.DataFram
     return df_sorted.sort_values(by=order[0], ascending=order[1], kind="stable").drop(columns=["_due"])
 
 
-def render_grid_filters(df_grid: pd.DataFrame, key_prefix: str) -> pd.DataFrame:
-    """Search box, course filter, and sort order. Returns the matching tasks, sorted."""
+def group_by_due(df_tasks: pd.DataFrame) -> List[Tuple[str, pd.DataFrame]]:
+    """Split tasks into due-date groups, keeping their order."""
+    today = get_local_now().date()
+    due_dates = [parse_date_iso_or_empty(d) for d in df_tasks["due_date"]]
+    offsets = pd.Series([(d - today).days if d else None for d in due_dates], index=df_tasks.index, dtype="float64")
+    return [
+        ("Overdue", df_tasks[offsets < 0]),
+        ("Due Today", df_tasks[offsets == 0]),
+        ("Due Tomorrow", df_tasks[offsets == 1]),
+        ("Next 7 Days", df_tasks[(offsets >= 2) & (offsets <= 7)]),
+        ("Later", df_tasks[offsets > 7]),
+        ("No Due Date", df_tasks[offsets.isna()]),
+    ]
+
+
+def render_due_strip(df_open: pd.DataFrame) -> None:
+    stats_html = "".join(
+        f"<div class='due-stat{' due-stat-alert' if label == 'Overdue' and len(df_group) else ''}'>"
+        f"<div class='due-stat-num'>{len(df_group)}</div><div class='due-stat-label'>{label}</div></div>"
+        for label, df_group in group_by_due(df_open)[:4]
+    )
+    st.markdown(f"<div class='due-strip'>{stats_html}</div>", unsafe_allow_html=True)
+
+
+def render_grid_filters(df_grid: pd.DataFrame, key_prefix: str) -> Tuple[pd.DataFrame, str]:
+    """Search box, course filter, and sort order. Returns the matching tasks, sorted, and the sort used."""
     course_key = f"{key_prefix}filter_course"
     course_opts = [ALL_COURSES_LABEL] + sorted(df_grid["course"].astype(str).unique())
     if st.session_state.get(course_key) not in course_opts:
@@ -3544,7 +3599,7 @@ def render_grid_filters(df_grid: pd.DataFrame, key_prefix: str) -> pd.DataFrame:
     if words:
         haystack = (df_view["title"].astype(str) + " " + df_view["notes"].astype(str) + " " + df_view["course"].astype(str)).str.lower()
         df_view = df_view[haystack.apply(lambda txt: all(w in txt for w in words)).astype(bool)]
-    return sort_tasks(df_view, sort_by)
+    return sort_tasks(df_view, sort_by), sort_by
 
 
 def render_task_cards(df_sorted: pd.DataFrame, user_prio_mode: str, is_light: bool, key_prefix: str) -> None:
@@ -3601,8 +3656,8 @@ def render_task_cards(df_sorted: pd.DataFrame, user_prio_mode: str, is_light: bo
 @fragment_decorator
 def render_assignment_grid_fragment(user_id: str, view_filter: str, user_prio_mode: str, is_light: bool, key_prefix: str):
     df_all = get_assignments_cached(user_id)
-    if view_filter == "regular":
-        df_grid = df_all[(df_all["status"] != "Done") & (df_all["atype"] != "Test & Quizzes") & (df_all["atype"] != "Other") & (df_all["course"] != "OTHER")]
+    if view_filter == "all":
+        df_grid = df_all[df_all["status"] != "Done"]
     elif view_filter == "tests":
         df_grid = df_all[(df_all["status"] != "Done") & (df_all["atype"] == "Test & Quizzes")]
     else:
@@ -3612,56 +3667,19 @@ def render_assignment_grid_fragment(user_id: str, view_filter: str, user_prio_mo
         st.markdown("<div style='padding:45px 0; text-align:center; font-size:0.9rem;' class='card-note-text'>No active assignments in this view.</div>", unsafe_allow_html=True)
         return
 
-    df_sorted = render_grid_filters(df_grid, key_prefix)
+    if view_filter == "all":
+        render_due_strip(df_grid)
+    df_sorted, sort_by = render_grid_filters(df_grid, key_prefix)
     if df_sorted.empty:
         st.markdown("<div style='padding:45px 0; text-align:center; font-size:0.9rem;' class='card-note-text'>No assignments match your search.</div>", unsafe_allow_html=True)
         return
-    render_task_cards(df_sorted, user_prio_mode, is_light, key_prefix)
-
-
-def _render_due_soon(user_id: str, email: str, user_prio_mode: str, is_light: bool) -> None:
-    render_feature_stage_header("due_soon", user_id, email)
-    df_all = get_assignments_cached(user_id)
-    df_open = df_all[df_all["status"] != "Done"]
-
-    today = get_local_now().date()
-    due_dates = [parse_date_iso_or_empty(d) for d in df_open["due_date"]]
-    offsets = pd.Series([(d - today).days if d else None for d in due_dates], index=df_open.index, dtype="float64")
-    groups = [
-        ("Overdue", df_open[offsets < 0]),
-        ("Due Today", df_open[offsets == 0]),
-        ("Due Tomorrow", df_open[offsets == 1]),
-        ("Next 7 Days", df_open[(offsets >= 2) & (offsets <= 7)]),
-    ]
-
-    stats_html = "".join(
-        f"<div class='due-stat{' due-stat-alert' if label == 'Overdue' and len(df_group) else ''}'>"
-        f"<div class='due-stat-num'>{len(df_group)}</div><div class='due-stat-label'>{label}</div></div>"
-        for label, df_group in groups
-    )
-    st.markdown(f"<div class='due-strip'>{stats_html}</div>", unsafe_allow_html=True)
-
-    if all(df_group.empty for _, df_group in groups):
-        st.markdown("<div style='padding:45px 0; text-align:center; font-size:0.9rem;' class='card-note-text'>Nothing is due in the next 7 days.</div>", unsafe_allow_html=True)
-
-    for label, df_group in groups:
-        if not df_group.empty:
-            st.markdown(f"<div class='section-heading'>{label}</div>", unsafe_allow_html=True)
-            render_task_cards(sort_tasks(df_group), user_prio_mode, is_light, "due_")
-
-    later, undated = int((offsets > 7).sum()), int(offsets.isna().sum())
-    extras = ([f"{later} due later"] if later else []) + ([f"{undated} with no due date"] if undated else [])
-    if extras:
-        st.caption(f"Not shown here: {' and '.join(extras)}. Find them in the other tabs.")
-
-
-@fragment_decorator
-def render_due_soon_fragment(user_id: str, email: str, user_prio_mode: str, is_light: bool):
-    try:
-        _render_due_soon(user_id, email, user_prio_mode, is_light)
-    except Exception as exc:
-        report_feature_error("due_soon", f"{type(exc).__name__}: {exc}", traceback.format_exc(), email)
-        st.error("Due Soon couldn't load. Your assignments are safe and still in the other tabs.")
+    if view_filter == "all" and sort_by == "Due date":
+        for label, df_group in group_by_due(df_sorted):
+            if not df_group.empty:
+                st.markdown(f"<div class='section-heading'>{label}</div>", unsafe_allow_html=True)
+                render_task_cards(df_group, user_prio_mode, is_light, key_prefix)
+    else:
+        render_task_cards(df_sorted, user_prio_mode, is_light, key_prefix)
 
 
 @fragment_decorator
@@ -3890,133 +3908,178 @@ def render_shs_bell_schedule_fragment(user_id: str, email: str, is_light: bool):
         )
 
 
+def render_busy_times(user_id: str) -> None:
+    user_schedule = list(get_schedule_cached(user_id))
+    st.markdown("<div class='section-heading stack-on-phone'>Busy Times</div>", unsafe_allow_html=True)
+    st.caption("Add practices, clubs, or anything else that repeats every week.")
+
+    with st.form("add_schedule_event_form", clear_on_submit=True):
+        s_title = st.text_input("What is it?", placeholder="e.g. Robotics, Practice")
+        s_day = st.selectbox("Day", DAYS_OF_WEEK)
+        c_time1, c_time2 = st.columns(2)
+        with c_time1:
+            s_start_raw = st.text_input("Starts", value="3:30 PM", key="sched_start_input")
+        with c_time2:
+            s_end_raw = st.text_input("Ends", value="5:00 PM", key="sched_end_input")
+
+        if st.form_submit_button("Add Busy Time", use_container_width=True):
+            st_time, end_time = parse_time_str(s_start_raw), parse_time_str(s_end_raw)
+            if not s_title.strip():
+                st.error("Give it a name first.")
+            elif not st_time or not end_time:
+                st.error("Write times like 3:30 PM.")
+            elif end_time <= st_time:
+                st.error("The end time needs to be after the start time.")
+            else:
+                user_schedule.append({
+                    "id": str(uuid.uuid4()), "day": s_day, "title": s_title.strip(),
+                    "start": st_time.strftime("%I:%M %p").lstrip("0"),
+                    "end": end_time.strftime("%I:%M %p").lstrip("0"),
+                })
+                _write_schedule_file(user_id, user_schedule)
+
+    def _week_order(item: Dict[str, Any]) -> Tuple[int, time]:
+        day = item.get("day")
+        return (DAYS_OF_WEEK.index(day) if day in DAYS_OF_WEEK else 7, parse_time_str(item.get("start")) or time(0, 0))
+
+    for idx, item in enumerate(sorted(user_schedule, key=_week_order)):
+        b_id = item.get("id", str(idx))
+        col_item_a, col_item_b = st.columns([3, 1.4])
+        with col_item_a:
+            st.markdown(
+                f"<div class='plan-slot-title'>{safe_html(item.get('title'))}</div>"
+                f"<div class='plan-day-sub'>{item.get('day')}, {item.get('start')} – {item.get('end')}</div>",
+                unsafe_allow_html=True,
+            )
+        with col_item_b:
+            st.button("Remove", key=f"del_sched_{b_id}", on_click=on_remove_schedule_block, args=(user_id, b_id), use_container_width=True)
+
+
+def render_daily_limits(user_id: str) -> None:
+    stored_limits = get_max_work_cached(user_id)
+    with st.expander("Daily time limits", expanded=False):
+        st.caption("The most schoolwork you want planned each day.")
+        opts = [0, 15, 30, 45, 60, 90, 120, 150, 180, 210, 240, 300]
+        limit_cols = st.columns(2)
+        new_limits = {}
+        for d_idx, d_name in enumerate(DAYS_OF_WEEK):
+            with limit_cols[d_idx % 2]:
+                cur_val = stored_limits.get(d_name, 60)
+                new_limits[d_name] = st.selectbox(
+                    d_name, options=opts, index=opts.index(cur_val) if cur_val in opts else 4, key=f"p_limit_{d_name}",
+                    format_func=lambda x: format_mins_to_hrs_mins(x) if x else "Day off",
+                )
+        if new_limits != stored_limits:
+            _write_max_work_config(user_id, new_limits)
+
+
+def render_plan_hero(today_slots: List[Dict[str, Any]], done_count: int) -> None:
+    left, total = len(today_slots), len(today_slots) + done_count
+    if left:
+        mins_left = sum(s.get("eta_mins", 0) for s in today_slots)
+        title = f"{left} {'thing' if left == 1 else 'things'} to do today"
+        sub = f"About {format_mins_to_hrs_mins(mins_left)}" + (f" left. {done_count} of {total} done." if done_count else ". Check things off as you go.")
+    elif done_count:
+        title, sub = "Today's plan is done", f"You finished {done_count} of {total}."
+    else:
+        title, sub = "Nothing planned for today", "Here's what's coming up this week."
+    bar = f"<div class='plan-bar'><div class='plan-bar-fill' style='width:{round(100 * done_count / total)}%;'></div></div>" if total else ""
+    st.markdown(f"<div class='plan-hero'><div class='plan-hero-title'>{title}</div><div class='plan-hero-sub'>{sub}</div>{bar}</div>", unsafe_allow_html=True)
+
+
+def render_plan_day(day_label: str, busy: List[str], slots: List[Dict[str, Any]], show_times: bool, user_id: str, user_prio_mode: str, is_light: bool) -> None:
+    with st.container(border=True):
+        total_txt = format_mins_to_hrs_mins(sum(s.get("eta_mins", 0) for s in slots)) if slots else "Free"
+        busy_html = f"<div class='plan-busy'>Busy: {safe_html(', '.join(busy))}</div>" if busy else ""
+        st.markdown(
+            f"<div class='plan-day-head'><span class='plan-day-name'>{day_label}</span><span class='plan-day-sub'>{total_txt}</span></div>{busy_html}",
+            unsafe_allow_html=True,
+        )
+        for idx_slot, s in enumerate(slots):
+            s_key = s.get("slot_key")
+            c_chk, c_text = st.columns([0.5, 9.5])
+            with c_chk:
+                st.checkbox("Done Today", value=False, key=f"chk_{s_key}_{idx_slot}", label_visibility="collapsed", on_change=on_daily_slot_check, args=(s_key, s.get("title"), s, user_id))
+            with c_text:
+                when = f"{s['time'].replace(' - ', ' – ')} &bull; " if show_times else ""
+                st.markdown(
+                    f"<div class='plan-slot-title'>{safe_html(s['title'])}</div>"
+                    f"<div class='plan-slot-meta'>{get_course_badge_html(s['course'], is_light=is_light)} &nbsp;{when}"
+                    f"{format_mins_to_hrs_mins(s.get('eta_mins', 0))} &bull; {format_priority_display(priority_to_int(s.get('priority')), user_prio_mode)} priority</div>",
+                    unsafe_allow_html=True,
+                )
+
+
+def render_weekly_plan(user_id: str, email: str, user_prio_mode: str, is_light: bool) -> None:
+    render_feature_stage_header("ai_study_planner", user_id, email)
+    today = get_local_now().date()
+    df_tasks = get_assignments_cached(user_id)
+
+    undo_state = st.session_state.get("_undo_slot_state")
+    if undo_state:
+        if (get_local_now() - undo_state["time"]).total_seconds() < 15:
+            u_col1, u_col2 = st.columns([4.2, 1.2])
+            with u_col1:
+                st.markdown(f"<div class='undo-toast-box'><span style='font-size:0.84rem;'>Finished <b>{safe_html(undo_state['title'])}</b></span></div>", unsafe_allow_html=True)
+            with u_col2:
+                st.button("Undo", key="btn_undo_slot", on_click=on_undo_daily_slot, args=(user_id,), use_container_width=True)
+        else:
+            st.session_state.pop("_undo_slot_state", None)
+
+    # Rebuild when something changed, or when the saved plan is from an earlier day
+    if "_ai_plan_result" not in st.session_state or st.session_state.get("_ai_plan_date") != today:
+        st.session_state["_ai_plan_result"] = generate_ai_study_plan(df_tasks, get_schedule_cached(user_id), max_daily_mins_config=get_max_work_cached(user_id))
+        st.session_state["_ai_plan_date"] = today
+    plan_res = st.session_state["_ai_plan_result"]
+
+    if plan_res.get("status") == "no_tasks":
+        st.markdown("<div class='plan-hero'><div class='plan-hero-title'>Your plan starts here</div><div class='plan-hero-sub'>Add an assignment with <b>+ Task</b> and it will be placed on a day that works.</div></div>", unsafe_allow_html=True)
+        return
+    if plan_res.get("status") == "all_done":
+        st.markdown("<div class='plan-hero'><div class='plan-hero-title'>You're all caught up</div><div class='plan-hero-sub'>Every assignment is marked done.</div></div>", unsafe_allow_html=True)
+        return
+
+    completed = get_completed_slots_cached(user_id)
+    days = []
+    for offset in range(7):
+        day_date = today + timedelta(days=offset)
+        day_data = plan_res["plan"].get(DAYS_OF_WEEK[day_date.weekday()], {})
+        slots = [s for s in day_data.get("slots", []) if s.get("slot_key") not in completed]
+        date_txt = f"{day_date.strftime('%A, %b')} {day_date.day}"
+        label = f"Today, {date_txt}" if offset == 0 else (f"Tomorrow, {date_txt}" if offset == 1 else date_txt)
+        days.append((label, day_data.get("busy", []), slots))
+
+    render_plan_hero(days[0][2], sum(1 for k in completed if str(k).endswith(today.isoformat())))
+
+    ctrl_col1, ctrl_col2 = st.columns([1, 1])
+    with ctrl_col1:
+        show_times = st.toggle("Show times", value=True, key="toggle_show_time_slots")
+    with ctrl_col2:
+        st.button("Update Plan", key="btn_gen_ai_plan", on_click=on_refresh_plan, use_container_width=True)
+
+    placed_ids = {s.get("task_id") for d in plan_res["plan"].values() for s in d.get("slots", [])} | {s.get("task_id") for s in completed.values()}
+    df_open = df_tasks[df_tasks["status"] != "Done"]
+    unplaced = [str(t) for t in df_open.loc[~df_open["id"].isin(placed_ids), "title"]]
+    if unplaced:
+        names = ", ".join(unplaced[:4]) + (f", and {len(unplaced) - 4} more" if len(unplaced) > 4 else "")
+        st.markdown(f"<div class='plan-note'><b>Not planned yet:</b> {safe_html(names)}. There wasn't enough free time. Try raising a daily time limit or shortening the estimate.</div>", unsafe_allow_html=True)
+
+    for label, busy, slots in days:
+        render_plan_day(label, busy, slots, show_times, user_id, user_prio_mode, is_light)
+
+
 @fragment_decorator
 def render_schedule_and_ai_fragment(user_id: str, email: str, user_prio_mode: str, is_light: bool):
-    ai_enabled = is_feature_enabled_for_user("ai_study_planner", email)
-    user_schedule = list(get_schedule_cached(user_id))
-    stored_max_daily_work_dict = get_max_work_cached(user_id)
-
-    if ai_enabled:
-        col_sched_side, col_ai_main = st.columns([1.15, 1.85])
-    else:
-        col_sched_side = st.container()
-        col_ai_main = None
-
-    with col_sched_side:
-        st.markdown("<div class='section-heading'>Weekly Commitments</div>", unsafe_allow_html=True)
-        st.caption("Enter recurring busy blocks" + (" so the AI plans around them." if ai_enabled else " to keep track of your week."))
-
-        with st.form("add_schedule_event_form", clear_on_submit=True):
-            s_day = st.selectbox("Day of Week", DAYS_OF_WEEK)
-            s_title = st.text_input("Event Name", placeholder="e.g. Robotics, Practice")
-            c_time1, c_time2 = st.columns(2)
-            with c_time1:
-                s_start_raw = st.text_input("Start Time", value="3:30 PM", key="sched_start_input")
-            with c_time2:
-                s_end_raw = st.text_input("End Time", value="5:00 PM", key="sched_end_input")
-
-            if st.form_submit_button("Add Block", use_container_width=True):
-                st_time, end_time = parse_time_str(s_start_raw), parse_time_str(s_end_raw)
-                if s_title.strip() and st_time and end_time:
-                    user_schedule.append({
-                        "id": str(uuid.uuid4()), "day": s_day, "title": s_title.strip(),
-                        "start": st_time.strftime("%I:%M %p").lstrip("0"),
-                        "end": end_time.strftime("%I:%M %p").lstrip("0"),
-                    })
-                    _write_schedule_file(user_id, user_schedule)
-
-        st.markdown("---")
-        if user_schedule:
-            for idx, item in enumerate(user_schedule):
-                b_id = item.get("id", str(idx))
-                col_item_a, col_item_b = st.columns([4, 1.3])
-                with col_item_a:
-                    st.markdown(f"<span class='sched-item-text'><b>{item.get('day')}</b>: {safe_html(item.get('title'))} ({item.get('start')} - {item.get('end')})</span>", unsafe_allow_html=True)
-                with col_item_b:
-                    st.button("Remove", key=f"del_sched_{b_id}", on_click=on_remove_schedule_block, args=(user_id, b_id), use_container_width=True)
-
-    if ai_enabled and col_ai_main is not None:
-        with col_ai_main:
-            render_feature_stage_header("ai_study_planner", user_id, email)
-            st.markdown("<div class='section-heading'>AI Daily Action Plan</div>", unsafe_allow_html=True)
-            st.caption("Optimized timeline across available days based on due dates & priority.")
-
-            undo_state = st.session_state.get("_undo_slot_state")
-            if undo_state:
-                if (get_local_now() - undo_state["time"]).total_seconds() < 15:
-                    u_col1, u_col2 = st.columns([4.2, 1.2])
-                    with u_col1:
-                        st.markdown(f"<div class='undo-toast-box'><span style='font-size:0.84rem;'>Finished <b>{safe_html(undo_state['title'])}</b> for today</span></div>", unsafe_allow_html=True)
-                    with u_col2:
-                        st.button("Undo", key="btn_undo_slot", on_click=on_undo_daily_slot, args=(user_id,), use_container_width=True)
-                else:
-                    st.session_state.pop("_undo_slot_state", None)
-
-            ctrl_col1, ctrl_col2 = st.columns([1.5, 1.2])
-            with ctrl_col1:
-                gen_plan_click = st.button("Re-Calculate Plan", key="btn_gen_ai_plan", use_container_width=True)
-            with ctrl_col2:
-                show_time_slots = st.toggle("Show Time Slots", value=True, key="toggle_show_time_slots")
-
-            with st.expander("⏱️ Customize Daily Work Limits (Per Day)", expanded=False):
-                st.caption("Set maximum allowed study/work time independently for each day of the week:")
-                opts = [0, 15, 30, 45, 60, 90, 120, 150, 180, 210, 240, 300]
-                day_cols = st.columns(7)
-                new_limits_dict = {}
-                for d_idx, d_name in enumerate(DAYS_OF_WEEK):
-                    with day_cols[d_idx]:
-                        cur_val = stored_max_daily_work_dict.get(d_name, 60)
-                        new_limits_dict[d_name] = st.selectbox(d_name[:3], options=opts, index=opts.index(cur_val) if cur_val in opts else 4, key=f"p_limit_{d_name}", format_func=lambda x: f"{x}m")
-                if new_limits_dict != stored_max_daily_work_dict:
-                    _write_max_work_config(user_id, new_limits_dict)
-                    stored_max_daily_work_dict = new_limits_dict
-
-            cached_assignments = get_assignments_cached(user_id)
-            if gen_plan_click or "_ai_plan_result" not in st.session_state:
-                st.session_state["_ai_plan_result"] = generate_ai_study_plan(cached_assignments, user_schedule, max_daily_mins_config=stored_max_daily_work_dict)
-
-            plan_res = st.session_state["_ai_plan_result"]
-            status, plan = plan_res.get("status"), plan_res.get("plan", {})
-
-            if status == "no_tasks":
-                st.info("No active assignments. Add items in the 'Assignments', 'Tests & Quizzes', or 'Other' tab.")
-            elif status == "all_done":
-                st.success("All assignments marked completed!")
-            elif status == "success" and plan:
-                completed_set = set(get_completed_slots_cached(user_id).keys())
-                for day_name, day_data in plan.items():
-                    if not isinstance(day_data, dict):
-                        continue
-                    visible_slots = [s for s in day_data.get("slots", []) if s.get("slot_key") not in completed_set]
-                    day_cap_mins = stored_max_daily_work_dict.get(day_name, 60)
-                    scheduled_mins = sum(s.get("eta_mins", 0) for s in visible_slots)
-
-                    st.markdown(
-                        f'<div class="ai-day-card"><div class="ai-day-header">'
-                        f'<span class="ai-day-title">{day_name}</span>'
-                        f'<div class="day-time-badge">{format_mins_to_hrs_mins(scheduled_mins)} scheduled <span class="time-max-cap">/ Max {format_mins_to_hrs_mins(day_cap_mins)}</span></div>'
-                        f'</div>',
-                        unsafe_allow_html=True,
-                    )
-                    if day_data.get("busy"):
-                        st.caption("Busy: " + ", ".join(day_data["busy"]))
-
-                    if visible_slots:
-                        for idx_slot, s in enumerate(visible_slots):
-                            s_key = s.get("slot_key")
-                            slot_prio_str = format_priority_display(s.get("priority"), user_prio_mode)
-                            slot_dur_str = format_mins_to_hrs_mins(s.get("eta_mins", 0))
-                            c_chk, c_text = st.columns([0.45, 7.55])
-                            with c_chk:
-                                st.checkbox("Done Today", value=False, key=f"chk_{s_key}_{idx_slot}", label_visibility="collapsed", on_change=on_daily_slot_check, args=(s_key, s.get("title"), s, user_id))
-                            with c_text:
-                                if show_time_slots:
-                                    st.markdown(f"<div style='padding-top:3px;'><span class='slot-badge'>{s['time']}</span> &nbsp; {get_course_badge_html(s['course'], is_light=is_light)} <span class='slot-title-text'>{safe_html(s['title'])}</span> <span class='slot-meta-text'>({slot_dur_str} • {slot_prio_str} Priority)</span></div>", unsafe_allow_html=True)
-                                else:
-                                    st.markdown(f"<div style='padding-top:3px;'>• {get_course_badge_html(s['course'], is_light=is_light)} <span class='slot-title-text'>{safe_html(s['title'])}</span> <span class='slot-meta-text'>({slot_dur_str} • {slot_prio_str} Priority)</span></div>", unsafe_allow_html=True)
-                    else:
-                        st.caption("Free / No assignments scheduled")
-                    st.markdown("</div>", unsafe_allow_html=True)
+    if not is_feature_enabled_for_user("ai_study_planner", email):
+        render_busy_times(user_id)
+        return
+    col_plan, col_setup = st.columns([2, 1], gap="large")
+    # Setup runs first so a new busy time or limit is already in the plan below
+    with col_setup:
+        render_busy_times(user_id)
+        render_daily_limits(user_id)
+    with col_plan:
+        render_weekly_plan(user_id, email, user_prio_mode, is_light)
 
 
 @fragment_decorator
@@ -4072,7 +4135,6 @@ def main():
     shs_enabled = is_feature_enabled_for_user("shs_bell_schedule", email)
     ai_enabled = is_feature_enabled_for_user("ai_study_planner", email)
     recovery_enabled = is_feature_enabled_for_user("completed_recovery", email)
-    due_soon_enabled = is_feature_enabled_for_user("due_soon", email)
 
     theme_cfg = get_theme_cached(user_id) if theme_enabled else dict(DEFAULT_THEME_CONFIG)
     is_light = (theme_cfg.get("mode", "Dark") == "Light")
@@ -4223,21 +4285,19 @@ def main():
         show_prio_config_dialog(user_id, email)
 
     # Top Navigation Pill Bar
-    sched_tab_label = "Schedule & AI Planner" if ai_enabled else "Weekly Schedule"
+    sched_tab_label = "Planner" if ai_enabled else "Weekly Schedule"
     nav_options = ["Assignments", "Tests & Quizzes", "Other", sched_tab_label]
-    if due_soon_enabled:
-        nav_options.insert(1, "Due Soon")
     if shs_enabled:
         nav_options.append("SHS Bell Schedule")
     if recovery_enabled:
         nav_options.append("Completed & Recovery")
 
+    if st.session_state.get("main_workspace_nav") not in nav_options:
+        st.session_state.pop("main_workspace_nav", None)
     active_view = st.radio("Workspace Navigation", nav_options, horizontal=True, label_visibility="collapsed", key="main_workspace_nav")
 
     if active_view == "Assignments":
-        render_assignment_grid_fragment(user_id, "regular", user_prio_mode, is_light, "reg_")
-    elif active_view == "Due Soon" and due_soon_enabled:
-        render_due_soon_fragment(user_id, email, user_prio_mode, is_light)
+        render_assignment_grid_fragment(user_id, "all", user_prio_mode, is_light, "reg_")
     elif active_view == "Tests & Quizzes":
         render_assignment_grid_fragment(user_id, "tests", user_prio_mode, is_light, "tst_")
     elif active_view == "Other":
