@@ -121,7 +121,7 @@ function duePill(t) {
   return el("span", { class: "pill" + (t.status !== "Done" && d !== null && d < 0 ? " late" : t.status !== "Done" && d === 0 ? " today" : "") }, dueText(t));
 }
 
-const editButton = (t) => el("button", { class: "btn", type: "button", onclick: () => change("edit", t.id) }, "Edit");
+const editButton = (t) => el("button", { class: "btn edit", type: "button", "aria-label": "Edit " + t.title, onclick: () => change("edit", t.id) }, "Edit");
 
 function listCard(t) {
   if (t.status === "Done") {
@@ -141,12 +141,12 @@ function listCard(t) {
         el("span", { class: "title" }, t.title),
         el("span", { class: "meta" }, [t.course, t.type, t.eta].filter(Boolean).join(", "))),
       duePill(t),
-      statusSelect(t)),
+      statusSelect(t),
+      editButton(t)),
     open && el("div", { class: "more" },
       t.notes && el("p", {}, t.notes),
       el("span", {}, "Priority: " + t.priority),
-      t.due && el("span", {}, "Due " + asDate(t.due).toLocaleDateString("en-US", { weekday: "short", month: "short", day: "numeric" })),
-      editButton(t))
+      t.due && el("span", {}, "Due " + asDate(t.due).toLocaleDateString("en-US", { weekday: "short", month: "short", day: "numeric" })))
   );
 }
 
@@ -189,7 +189,7 @@ function renderBoard(all) {
       const card = el("article", { class: "card" + (status === "Done" ? " done-card" : ""), "data-id": t.id, color: t.color, draggable: "true" },
         el("span", { class: "title" }, t.title),
         el("span", { class: "meta" }, [t.course, t.eta].filter(Boolean).join(", ")),
-        el("div", { class: "foot" }, duePill(t), statusSelect(t)));
+        el("div", { class: "foot" }, duePill(t), statusSelect(t), editButton(t)));
       card.addEventListener("dragstart", (e) => {
         e.dataTransfer.setData("text/plain", t.id);
         e.dataTransfer.effectAllowed = "move";

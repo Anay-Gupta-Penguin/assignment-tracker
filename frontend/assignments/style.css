@@ -32,7 +32,7 @@ h2 small { font-size: .82rem; font-weight: 700; color: var(--text-muted); }
 
 .card { background: var(--card-bg); border: 1.5px solid var(--card-border); border-left: 5px solid var(--c, var(--card-border)); border-radius: 12px; transition: border-color .15s; }
 .list .card { margin-bottom: 8px; }
-.row { display: grid; grid-template-columns: auto minmax(0, 1fr) auto auto; align-items: center; gap: 12px; padding: 11px 14px; }
+.row { display: grid; grid-template-columns: auto minmax(0, 1fr) auto auto auto; align-items: center; gap: 12px; padding: 11px 14px; }
 .check { width: 26px; height: 26px; border-radius: 50%; border: 2px solid var(--text-muted); background: none; display: grid; place-items: center; padding: 0; transition: background .15s, border-color .15s; }
 .check:hover { border-color: var(--ok); background: var(--ok-bg); }
 .check svg { width: 14px; height: 14px; stroke: var(--ok); stroke-width: 3; fill: none; opacity: 0; }
@@ -47,6 +47,7 @@ h2 small { font-size: .82rem; font-weight: 700; color: var(--text-muted); }
 .more { padding: 0 14px 13px 52px; display: flex; flex-wrap: wrap; gap: 8px 14px; align-items: center; font-size: .85rem; color: var(--text-secondary); }
 .more p { flex: 1 1 100%; white-space: pre-wrap; overflow-wrap: anywhere; }
 .btn { background: var(--btn-bg); border: 1.5px solid var(--card-border); border-radius: 9px; padding: 6px 14px; font-weight: 700; font-size: .84rem; color: var(--text-primary); }
+.edit { height: 34px; padding: 0 13px; }
 .btn:hover { background: var(--btn-hover-bg); }
 .finished { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 10px 14px; margin-bottom: 8px; border-radius: 12px; border: 1.5px solid var(--ok); background: var(--ok-bg); font-weight: 600; }
 .finished span { overflow-wrap: anywhere; min-width: 0; }
@@ -58,7 +59,8 @@ h2 small { font-size: .82rem; font-weight: 700; color: var(--text-muted); }
 .col .card { padding: 11px 12px; margin-bottom: 9px; }
 .col .card[draggable="true"] { cursor: grab; }
 .col .card.dragging { opacity: .4; }
-.col .foot { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 8px; margin-top: 9px; }
+.col .foot { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 9px; }
+.col .foot .pill { margin-right: auto; }
 .col .done-card .title { text-decoration: line-through; color: var(--text-muted); }
 
 .cal-head { display: flex; align-items: center; justify-content: space-between; margin: 14px 0 8px; }
@@ -87,7 +89,7 @@ h2 small { font-size: .82rem; font-weight: 700; color: var(--text-muted); }
   .views button { padding: 0 10px; min-height: 34px; }
   .bar input, .bar select, .status { font-size: 16px; } /* stops iPhones zooming in on tap */
   .row { grid-template-columns: auto minmax(0, 1fr) auto; gap: 10px; }
-  .row .status { grid-column: 2 / -1; }
+  .row .status { grid-column: 2; }
   .more { padding-left: 14px; }
   .board { grid-template-columns: 1fr; }
   .col { min-height: 0; }
