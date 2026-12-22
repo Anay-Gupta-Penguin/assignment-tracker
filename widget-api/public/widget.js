@@ -1,9 +1,8 @@
-// Assignment Tracker widget for Scriptable (iPhone and iPad)
-// Get your own copy from the Widget button in the tracker. A shared copy won't work.
-
-const API = __API_URL__;
-const SETUP = __SETUP_KEY__;
-const TRACKER = __TRACKER_URL__; // opens when you tap the widget
+// assignment-tracker-widget
+// The real widget. Phones download this file from the widget server each time they refresh
+// (see widget/starter.js), so merging a change here updates everyone's widget.
+// The starter provides API, SETUP, TRACKER, config, Script, and args.
+// Keep the first line and the last line: the starter uses them to spot a broken download.
 
 const DEVICE_KEY = "assignment_tracker_device";
 const SETUP_USED = "assignment_tracker_setup";
@@ -87,6 +86,56 @@ function dueLabel(due) {
   return days < 7
     ? when.toLocaleDateString("en-US", { weekday: "short" })
     : when.toLocaleDateString("en-US", { month: "short", day: "numeric" });
+}
+
+function clock(mins) {
+  return ((Math.floor(mins / 60) + 11) % 12) + 1 + ":" + String(mins % 60).padStart(2, "0");
+}
+
+function dayName(day) {
+  const type = day.type.replace(/^X Day ?/, "");
+  return day.letter + " Day" + (type && type !== "Daily" ? ", " + type : "");
+}
+
+// Which school day to show, and where we are in it
+function schoolNow(data) {
+  const days = data.schedule || [];
+  const now = new Date();
+  const mins = now.getHours() * 60 + now.getMinutes();
+  const day = days.find((d) => {
+    const away = daysUntil(d.date);
+    return d.blocks.length && (away > 0 || (away === 0 && mins < d.blocks[d.blocks.length - 1].end));
+  });
+  if (!day) return null;
+  const away = daysUntil(day.date);
+  const today = away === 0;
+  const left = today ? day.blocks.filter((b) => b.end > mins) : day.blocks;
+  const current = today && left[0].start <= mins ? left[0] : null;
+  const next = current ? left[1] : left[0];
+  const started = today && mins >= day.blocks[0].start;
+  return { day, today, left, current, next, started, when: today ? "Today" : dueLabel(day.date) };
+}
+
+// iOS only allows about 40 to 70 refreshes a day. Use most of them after school, when homework
+// changes, plus one at each bell, and none overnight.
+function nextRefresh(data) {
+  const now = new Date();
+  const at = (h, m, s) => new Date(now.getFullYear(), now.getMonth(), now.getDate(), h, m, s);
+  if (now.getHours() >= 23) return at(24, 0, 5);
+  if (now.getHours() < 6) return at(6, 0, 0);
+  const afterSchool = now.getHours() >= 14 && now.getHours() < 21;
+  let next = new Date(now.getTime() + (afterSchool ? 15 : 30) * 60 * 1000);
+  const school = schoolNow(data);
+  if (school && school.today) {
+    // Be ready right when a class starts or ends
+    for (const b of school.left) {
+      for (const mins of [b.start, b.end]) {
+        const bell = at(0, mins, 5);
+        if (bell > now && bell < next) next = bell;
+      }
+    }
+  }
+  return next;
 }
 
 function summary(items) {
@@ -182,14 +231,14 @@ function notReady(data) {
   return data.offline ? "Can't connect. Check your internet." : "Get a new script from the Widget button in the tracker.";
 }
 
-function buildWidget(data, family) {
+function buildWidget(data, family, mode) {
   const w = new ListWidget();
-  w.refreshAfterDate = new Date(Date.now() + 30 * 60 * 1000);
+  w.refreshAfterDate = nextRefresh(data);
   if (TRACKER) w.url = TRACKER;
   const items = data.items || [];
 
   if (family.startsWith("accessory")) {
-    buildLockScreen(w, data, items, family);
+    buildLockScreen(w, data, items, family, mode);
     return w;
   }
 
@@ -207,19 +256,124 @@ function buildWidget(data, family) {
     addText(w, notReady(data), Font.semiboldRoundedSystemFont(13), WHITE).lineLimit = 5;
     return w;
   }
+  const school = mode === "assignments" ? null : schoolNow(data);
+  if (mode === "schedule") {
+    buildSchedule(w, school, family, data.offline);
+    return w;
+  }
   if (!items.length) {
     addCaughtUp(w);
+    if (school) addClassStrip(w, school, family === "small");
     return w;
   }
 
   const head = headline(items);
-  if (family === "small") buildSmall(w, items, head, data.offline);
-  else if (family === "medium") buildMedium(w, items, head, data.offline);
-  else buildLarge(w, items, head, data.offline);
+  if (family === "small") buildSmall(w, items, head, data.offline, school);
+  else if (family === "medium") buildMedium(w, items, head, data.offline, school);
+  else buildLarge(w, items, head, data.offline, school);
   return w;
 }
 
-function buildSmall(w, items, head, offline) {
+// "Now" and "Next" classes in one line. Small widgets only have room for one of them.
+function addClassStrip(w, school, small) {
+  const parts = [];
+  if (school.current) parts.push(["Now", school.current.name, "to " + clock(school.current.end)]);
+  if (school.next) {
+    const label = school.current || school.started ? "Next" : school.when;
+    parts.push([label, school.next.name, clock(school.next.start)]);
+  }
+  const strip = w.addStack();
+  strip.centerAlignContent();
+  strip.backgroundColor = new Color("#ffffff", 0.12);
+  strip.cornerRadius = 9;
+  strip.setPadding(5, 9, 5, 9);
+  parts.slice(0, small ? 1 : 2).forEach(([label, name, time], n) => {
+    if (n) strip.addSpacer(12);
+    if (!small) {
+      addText(strip, label, Font.boldRoundedSystemFont(11), SOFT);
+      strip.addSpacer(5);
+    }
+    addText(strip, name, Font.semiboldRoundedSystemFont(11), WHITE);
+    strip.addSpacer(5);
+    addText(strip, time, Font.mediumRoundedSystemFont(11), SOFT);
+  });
+  strip.addSpacer();
+}
+
+function addBlock(parent, block, isNow, size) {
+  const row = parent.addStack();
+  row.centerAlignContent();
+  const bar = row.addStack();
+  bar.size = new Size(4, size + 3);
+  bar.cornerRadius = 2;
+  bar.backgroundColor = block.lunch ? new Color("#94a3b8") : courseColor(block.name.toUpperCase());
+  bar.addSpacer();
+  row.addSpacer(7);
+  addText(row, block.name, isNow ? Font.boldRoundedSystemFont(size) : Font.mediumRoundedSystemFont(size), isNow ? new Color("#fbbf24") : WHITE);
+  row.addSpacer(6);
+  row.addSpacer();
+  addText(row, clock(block.start), Font.mediumRoundedSystemFont(size - 1), isNow ? new Color("#fbbf24") : SOFT);
+}
+
+// The whole widget is the class schedule (Parameter: schedule)
+function buildSchedule(w, school, family, offline) {
+  if (!school) {
+    addText(w, "No classes", Font.boldRoundedSystemFont(16), WHITE);
+    addText(w, "Nothing on the school calendar yet.", Font.mediumRoundedSystemFont(12), SOFT).lineLimit = 3;
+    w.addSpacer();
+    return;
+  }
+  const { day, current, next, left, when } = school;
+
+  if (family === "small") {
+    addText(w, when + ", " + day.letter + " Day", Font.semiboldRoundedSystemFont(12), SOFT);
+    w.addSpacer();
+    const main = current || next;
+    const name = addText(w, main.name, Font.heavyRoundedSystemFont(20), WHITE);
+    name.lineLimit = 2;
+    name.minimumScaleFactor = 0.6;
+    addText(w, (current ? "until " + clock(main.end) : "at " + clock(main.start)) + (main.room ? ", " + main.room : ""), Font.semiboldRoundedSystemFont(13), new Color("#fbbf24"));
+    w.addSpacer();
+    const after = current ? next : left[1];
+    addText(w, after ? "Then " + after.name : "Last class", Font.semiboldRoundedSystemFont(12), WHITE);
+    if (after) addText(w, "at " + clock(after.start), Font.mediumRoundedSystemFont(11), SOFT);
+    return;
+  }
+
+  const top = w.addStack();
+  top.centerAlignContent();
+  addText(top, dayName(day), Font.boldRoundedSystemFont(16), WHITE);
+  top.addSpacer(8);
+  top.addSpacer();
+  if (offline) addIcon(top, "wifi.slash", 13, SOFT);
+  else addText(top, when, Font.semiboldRoundedSystemFont(13), SOFT);
+  w.addSpacer(family === "medium" ? 7 : 12);
+
+  if (family === "medium") {
+    const half = Math.ceil(day.blocks.length / 2);
+    // Equal, fixed columns, so one long class name can't squeeze the other side
+    const screen = Device.screenSize();
+    const width = Math.min(150, Math.floor((Math.min(screen.width, screen.height) - 112) / 2));
+    const row = w.addStack();
+    [day.blocks.slice(0, half), day.blocks.slice(half)].forEach((blocks, n) => {
+      if (n) row.addSpacer(18);
+      const list = column(row);
+      list.size = new Size(width, 0);
+      blocks.forEach((b, i) => {
+        if (i) list.addSpacer(5);
+        addBlock(list, b, b === current, 12);
+      });
+    });
+  } else {
+    day.blocks.forEach((b, i) => {
+      if (i) w.addSpacer(10);
+      addBlock(w, b, b === current, 14);
+    });
+  }
+  w.addSpacer();
+}
+
+function buildSmall(w, items, head, offline, school) {
   const top = w.addStack();
   top.centerAlignContent();
   addText(top, String(head.num), Font.heavyRoundedSystemFont(38), head.color);
@@ -231,13 +385,17 @@ function buildSmall(w, items, head, offline) {
   if (offline) addIcon(top, "wifi.slash", 12, SOFT);
   w.addSpacer();
   addTask(w, items[0], false);
-  if (items[1]) {
+  if (school) {
+    w.addSpacer(8);
+    addClassStrip(w, school, true);
+  } else if (items[1]) {
     w.addSpacer(8);
     addTask(w, items[1], false);
   }
 }
 
-function buildMedium(w, items, head, offline) {
+function buildMedium(w, items, head, offline, school) {
+  const max = school ? 2 : 3;
   const row = w.addStack();
   const left = column(row);
   left.size = new Size(84, 0);
@@ -245,18 +403,22 @@ function buildMedium(w, items, head, offline) {
   if (head.extra) addText(left, head.extra, Font.mediumRoundedSystemFont(11), SOFT);
   left.addSpacer();
   if (offline) addIcon(left, "wifi.slash", 13, SOFT);
-  else if (items.length > 3) addText(left, "+" + (items.length - 3) + " more", Font.mediumRoundedSystemFont(11), SOFT);
+  else if (items.length > max) addText(left, "+" + (items.length - max) + " more", Font.mediumRoundedSystemFont(11), SOFT);
   row.addSpacer(12);
   const list = column(row);
   list.addSpacer();
-  items.slice(0, 3).forEach((item, n) => {
+  items.slice(0, max).forEach((item, n) => {
     if (n) list.addSpacer(11);
     addTask(list, item, true);
   });
   list.addSpacer();
+  if (school) {
+    w.addSpacer(6);
+    addClassStrip(w, school, false);
+  }
 }
 
-function buildLarge(w, items, head, offline) {
+function buildLarge(w, items, head, offline, school) {
   const top = w.addStack();
   top.centerAlignContent();
   addText(top, String(head.num), Font.heavyRoundedSystemFont(44), head.color);
@@ -268,19 +430,49 @@ function buildLarge(w, items, head, offline) {
   if (offline) addIcon(top, "wifi.slash", 15, SOFT);
   else addText(top, new Date().toLocaleDateString("en-US", { weekday: "short", month: "short", day: "numeric" }), Font.semiboldRoundedSystemFont(13), SOFT);
   w.addSpacer(12);
-  const max = Device.screenSize().height < 800 ? 5 : 6; // smaller iPhones have shorter widgets
+  const tall = Device.screenSize().height >= 800; // smaller iPhones have shorter widgets
+  const max = school ? 3 : tall ? 6 : 5;
   items.slice(0, max).forEach((item, n) => {
-    if (n) w.addSpacer(12);
+    if (n) w.addSpacer(school ? 9 : 12);
     addTask(w, item, true);
   });
+  if (school) {
+    w.addSpacer();
+    const title = w.addStack();
+    addText(title, dayName(school.day), Font.boldRoundedSystemFont(13), WHITE);
+    title.addSpacer(8);
+    title.addSpacer();
+    addText(title, school.when, Font.semiboldRoundedSystemFont(12), SOFT);
+    for (const b of school.left.slice(0, tall ? 5 : 4)) {
+      w.addSpacer(5);
+      addBlock(w, b, b === school.current, 12);
+    }
+    return;
+  }
   w.addSpacer();
   if (items.length > max) addText(w, "+" + (items.length - max) + " more", Font.mediumRoundedSystemFont(12), SOFT);
 }
 
 // Lock Screen widgets take their colors from the wallpaper, so only the text is set here
-function buildLockScreen(w, data, items, family) {
+function buildLockScreen(w, data, items, family, mode) {
   if (!data.linked) {
     addText(w, family === "accessoryCircular" ? "?" : notReady(data), Font.systemFont(12)).lineLimit = 3;
+    return;
+  }
+  if (mode === "schedule") {
+    const school = schoolNow(data);
+    const main = school && (school.current || school.next);
+    if (!main) addText(w, "No classes", Font.systemFont(12));
+    else if (family === "accessoryInline") addText(w, main.name + " " + (school.current ? "to " + clock(main.end) : clock(main.start)), Font.systemFont(12));
+    else if (family === "accessoryCircular") {
+      w.addAccessoryWidgetBackground = true;
+      addText(w, school.day.letter, Font.heavyRoundedSystemFont(22)).centerAlignText();
+      addText(w, "day", Font.mediumRoundedSystemFont(10)).centerAlignText();
+    } else {
+      addText(w, main.name, Font.boldRoundedSystemFont(13));
+      addText(w, school.current ? "until " + clock(main.end) : school.when + " at " + clock(main.start), Font.regularRoundedSystemFont(12));
+      if (school.current && school.next) addText(w, "Next: " + school.next.name, Font.regularRoundedSystemFont(12));
+    }
     return;
   }
   if (family === "accessoryInline") {
@@ -296,7 +488,7 @@ function buildLockScreen(w, data, items, family) {
   }
 }
 
-// Running the script inside Scriptable shows the full list
+// Running the script inside Scriptable shows the full list and the schedule
 async function showList(data) {
   const table = new UITable();
   table.showSeparators = true;
@@ -346,6 +538,19 @@ async function showList(data) {
       };
       table.addRow(row);
     }
+    const school = schoolNow(data);
+    if (school) {
+      const title = new UITableRow();
+      title.isHeader = true;
+      title.height = 60;
+      title.addText(dayName(school.day), school.when);
+      table.addRow(title);
+      for (const b of school.day.blocks) {
+        const row = new UITableRow();
+        row.addText(b.name + (b === school.current ? " (now)" : ""), clock(b.start) + " to " + clock(b.end) + (b.room ? ", " + b.room : ""));
+        table.addRow(row);
+      }
+    }
   }
 
   fill();
@@ -354,8 +559,10 @@ async function showList(data) {
 
 const data = await load();
 if (config.runsInWidget || config.runsInAccessoryWidget) {
-  Script.setWidget(buildWidget(data, config.widgetFamily || "small"));
+  const mode = String(args.widgetParameter || "").trim().toLowerCase();
+  Script.setWidget(buildWidget(data, config.widgetFamily || "small", mode));
 } else {
   await showList(data);
 }
-Script.complete();
+// The starter calls Script.complete() after it has saved this version
+// end-of-widget
