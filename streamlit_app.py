@@ -696,6 +696,11 @@ label[data-testid="stRadioOption"][data-selected="true"] p { color: var(--on-acc
     margin-bottom: 10px;
 }
 
+/* Streamlit pulls text up by 1rem, which would cancel the space at the bottom of a card */
+div[data-testid="stMarkdownContainer"]:has(.card-footer-row),
+div[data-testid="stMarkdownContainer"]:has(.card-badge) { margin-bottom: 0 !important; }
+div[data-testid="stColumn"]:has(.card-badge):not(:has(.card-task-title)) { align-self: center !important; }
+
 .card-footer-row {
     display: flex;
     align-items: center;
@@ -782,7 +787,7 @@ div[data-testid="stExpander"] details { border-color: var(--card-border) !import
     border: 1.5px solid var(--card-border);
     border-radius: 10px;
     padding: 7px 12px;
-    margin-bottom: 4px;
+    margin-bottom: 12px;
     display: inline-block;
 }
 
@@ -3758,7 +3763,7 @@ def render_task_cards(df_sorted: pd.DataFrame, user_prio_mode: str, is_light: bo
                     with c_top_a:
                         st.checkbox("Done", value=(status == "Done"), key=chk_key, label_visibility="collapsed", on_change=on_checkbox_toggle, args=(aid, chk_key, sel_key))
                     with c_top_b:
-                        st.markdown(get_course_badge_html(course, is_light=is_light), unsafe_allow_html=True)
+                        st.markdown(f"<div class='card-badge'>{get_course_badge_html(course, is_light=is_light)}</div>", unsafe_allow_html=True)
                     with c_top_c:
                         if st.button("Edit", key=f"{key_prefix}edit_btn_{aid}", use_container_width=True):
                             st.session_state["_pending_edit_aid"] = aid
@@ -3772,16 +3777,17 @@ def render_task_cards(df_sorted: pd.DataFrame, user_prio_mode: str, is_light: bo
                     notes = str(row.get("notes") or "").strip()
                     eta_snippet = f" &bull; Est: {safe_html(eta)}" if eta else ""
                     due_display = f"Due {due_text} ({days_text}){eta_snippet}" if has_due else f"No due date{eta_snippet}"
+                    note_html = ""
+                    if notes:
+                        note_preview = notes if len(notes) <= 180 else notes[:177] + "..."
+                        note_html = f"<div class='card-note-text'>Note: {safe_html(note_preview)}</div>"
                     st.markdown(
                         f"<div class='card-footer-row'>"
                         f"<div class='card-due-text'>{due_display}</div>"
                         f"<div class='prio-{prio_label.lower()}'>Priority: {format_priority_display(prio_num, user_prio_mode)}</div>"
-                        f"</div>",
+                        f"</div>{note_html}",
                         unsafe_allow_html=True,
                     )
-                    if notes:
-                        note_preview = notes if len(notes) <= 180 else notes[:177] + "..."
-                        st.markdown(f"<div class='card-note-text'>Note: {safe_html(note_preview)}</div>", unsafe_allow_html=True)
 
 
 @fragment_decorator
