@@ -1,0 +1,25 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Assignments</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<main id="app" hidden>
+  <div class="stats" id="stats" role="group" aria-label="Filter by due date"></div>
+  <div class="bar">
+    <input id="search" type="search" placeholder="Search titles, notes, or courses" aria-label="Search assignments" autocomplete="off">
+    <select id="course" aria-label="Course"></select>
+    <div class="views" id="views" role="group" aria-label="View">
+      <button type="button" data-view="list">List</button>
+      <button type="button" data-view="board">Board</button>
+      <button type="button" data-view="calendar">Calendar</button>
+    </div>
+  </div>
+  <div id="content"></div>
+</main>
+<script src="app.js"></script>
+</body>
+</html>
