@@ -2393,6 +2393,47 @@ def on_remove_schedule_block(user_id: str, block_id: str):
     _write_schedule_file(user_id, [item for item in get_schedule_cached(user_id) if item.get("id") != block_id])
 
 
+def next_busy_date(item: Dict[str, Any], today: date) -> Optional[date]:
+    """The next day this weekly busy time happens, counting today."""
+    if item.get("day") not in DAYS_OF_WEEK:
+        return None
+    return today + timedelta(days=(DAYS_OF_WEEK.index(item["day"]) - today.weekday()) % 7)
+
+
+def get_busy_mode(item: Dict[str, Any], today: date) -> str:
+    """'on', 'skip' (off for the next one only), or 'off'. A skip ends by itself once its date has passed."""
+    if item.get("off"):
+        return "off"
+    next_day = next_busy_date(item, today)
+    return "skip" if next_day and item.get("skip_date") == next_day.isoformat() else "on"
+
+
+def is_busy_active(item: Dict[str, Any], today: date) -> bool:
+    return not item.get("paused") and get_busy_mode(item, today) == "on"
+
+
+def on_busy_mode_change(user_id: str, block_id: str, widget_key: str) -> None:
+    mode, today = st.session_state.get(widget_key), get_local_now().date()
+    updated = []
+    for item in get_schedule_cached(user_id):
+        if item.get("id") == block_id:
+            item = {k: v for k, v in item.items() if k not in ("off", "skip_date")}
+            next_day = next_busy_date(item, today)
+            if mode == "off":
+                item["off"] = True
+            elif mode == "skip" and next_day:
+                item["skip_date"] = next_day.isoformat()
+        updated.append(item)
+    _write_schedule_file(user_id, updated)
+
+
+def on_busy_master_change(user_id: str, widget_key: str) -> None:
+    """Pauses or resumes every busy time without changing each one's own setting."""
+    paused = not st.session_state.get(widget_key, True)
+    updated = [{k: v for k, v in item.items() if k != "paused"} for item in get_schedule_cached(user_id)]
+    _write_schedule_file(user_id, [{**item, "paused": True} for item in updated] if paused else updated)
+
+
 def on_daily_slot_check(slot_key: str, task_title: str, slot_dict: Dict[str, Any], user_id: str):
     completed_today = get_completed_slots_cached(user_id).copy()
     completed_today[slot_key] = slot_dict
@@ -2524,7 +2565,7 @@ def generate_ai_study_plan(
         day_start = max(default_start, now_mins) if i == 0 else default_start
 
         busy_intervals = []
-        for ev in [s for s in schedule if s.get("day") == day_name]:
+        for ev in [s for s in schedule if s.get("day") == day_name and is_busy_active(s, today)]:
             st_t, end_t = parse_time_str(ev.get("start")), parse_time_str(ev.get("end"))
             if st_t and end_t:
                 busy_intervals.append((st_t.hour * 60 + st_t.minute, end_t.hour * 60 + end_t.minute))
@@ -3912,8 +3953,10 @@ def render_shs_bell_schedule_fragment(user_id: str, email: str, is_light: bool):
         )
 
 
-def render_busy_times(user_id: str) -> None:
+def render_busy_times(user_id: str, show_switches: bool = True) -> None:
     user_schedule = list(get_schedule_cached(user_id))
+    today = get_local_now().date()
+    all_paused = bool(user_schedule) and all(item.get("paused") for item in user_schedule)
     st.markdown("<div class='section-heading stack-on-phone'>Busy Times</div>", unsafe_allow_html=True)
     st.caption("Add practices, clubs, or anything else that repeats every week.")
 
@@ -3939,12 +3982,20 @@ def render_busy_times(user_id: str) -> None:
                     "id": str(uuid.uuid4()), "day": s_day, "title": s_title.strip(),
                     "start": st_time.strftime("%I:%M %p").lstrip("0"),
                     "end": end_time.strftime("%I:%M %p").lstrip("0"),
+                    **({"paused": True} if all_paused else {}),
                 })
                 _write_schedule_file(user_id, user_schedule)
 
     def _week_order(item: Dict[str, Any]) -> Tuple[int, time]:
         day = item.get("day")
         return (DAYS_OF_WEEK.index(day) if day in DAYS_OF_WEEK else 7, parse_time_str(item.get("start")) or time(0, 0))
+
+    # The saved schedule decides what each switch shows, so a finished skip goes back to On by itself
+    if show_switches and user_schedule:
+        st.session_state["busy_master_toggle"] = not all_paused
+        st.toggle("Plan around busy times", key="busy_master_toggle", on_change=on_busy_master_change, args=(user_id, "busy_master_toggle"))
+        if all_paused:
+            st.caption("All busy times are off. Turn this back on and each one goes back to its own setting.")
 
     for idx, item in enumerate(sorted(user_schedule, key=_week_order)):
         b_id = item.get("id", str(idx))
@@ -3957,6 +4008,15 @@ def render_busy_times(user_id: str) -> None:
             )
         with col_item_b:
             st.button("Remove", key=f"del_sched_{b_id}", on_click=on_remove_schedule_block, args=(user_id, b_id), use_container_width=True)
+        next_day = next_busy_date(item, today)
+        if show_switches and next_day:
+            mode_key = f"busy_mode_{b_id}"
+            mode_labels = {"on": "On", "skip": f"Off for {next_day.strftime('%a, %b')} {next_day.day} only", "off": "Off until I turn it on"}
+            st.session_state[mode_key] = get_busy_mode(item, today)
+            st.selectbox(
+                f"When {item.get('title')} counts", list(mode_labels), key=mode_key, format_func=mode_labels.get, disabled=all_paused,
+                label_visibility="collapsed", on_change=on_busy_mode_change, args=(user_id, b_id, mode_key),
+            )
 
 
 def render_daily_limits(user_id: str) -> None:
@@ -4075,7 +4135,7 @@ def render_weekly_plan(user_id: str, email: str, user_prio_mode: str, is_light: 
 @fragment_decorator
 def render_schedule_and_ai_fragment(user_id: str, email: str, user_prio_mode: str, is_light: bool):
     if not is_feature_enabled_for_user("ai_study_planner", email):
-        render_busy_times(user_id)
+        render_busy_times(user_id, show_switches=False)  # Only the planner uses them
         return
     col_plan, col_setup = st.columns([2, 1], gap="large")
     # Setup runs first so a new busy time or limit is already in the plan below
