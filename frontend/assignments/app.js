@@ -82,7 +82,7 @@ function el(tag, props = {}, ...children) {
     else if (k === "color") node.style.setProperty("--c", v);
     else node.setAttribute(k, v === true ? "" : v);
   }
-  node.append(...children.filter((c) => c !== null && c !== undefined && c !== false));
+  node.append(...children.filter((c) => c !== null && c !== undefined && c !== false && c !== 0));
   return node;
 }
 
@@ -230,6 +230,7 @@ function renderCalendar(all) {
     }, el("span", { class: "num" }, String(d)), ...due.slice(0, 2).map((t) => el("span", { class: "chip", color: t.color }, t.title)), due.length > 2 && el("span", { class: "count" }, "+" + (due.length - 2) + " more")));
   }
   const picked = open.filter((t) => t.due === day);
+  const undated = open.filter((t) => !t.due);
   return el("div", {},
     el("div", { class: "cal-head" },
       el("h2", {}, new Date(y, m, 1).toLocaleDateString("en-US", { month: "long", year: "numeric" })),
@@ -239,7 +240,8 @@ function renderCalendar(all) {
     grid,
     el("div", { class: "list" },
       el("h2", {}, "Due " + asDate(day).toLocaleDateString("en-US", { weekday: "long", month: "long", day: "numeric" })),
-      ...(picked.length ? picked.map(listCard) : [el("div", { class: "meta" }, "Nothing due this day.")])));
+      ...(picked.length ? picked.map(listCard) : [el("div", { class: "meta" }, "Nothing due this day.")])),
+    undated.length && el("div", { class: "list" }, el("h2", {}, "No Due Date", el("small", {}, String(undated.length))), ...undated.map(listCard)));
 }
 
 function renderStats(all) {

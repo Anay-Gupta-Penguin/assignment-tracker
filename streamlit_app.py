@@ -553,12 +553,24 @@ div[data-testid="stTextInputRootElement"] input,
 div[data-testid="stTextInputRootElement"] button,
 div[data-testid="stTextAreaRootElement"] textarea,
 div[data-testid="stDateInputField"] div,
+div[data-testid="stDateInputField"] span,
 div[data-testid="stDateInputField"] button {
     background-color: transparent !important;
     color: var(--text-primary) !important;
     caret-color: var(--text-primary) !important;
 }
 div[data-testid="stTextAreaRootElement"] textarea { border: none !important; }
+div[data-testid="stTextAreaRootElement"] div { background-color: transparent !important; }
+div[data-testid="stDialog"] button[aria-label="Close"] { color: var(--text-primary) !important; }
+div[data-testid="stDateInputCalendar"] {
+    background-color: var(--popover-bg) !important;
+    border: 1.5px solid var(--card-border) !important;
+}
+/* The app hides Streamlit's page header, which also hid the month and arrows here */
+div[data-testid="stDateInputCalendar"] header { visibility: visible !important; }
+div[data-testid="stDateInputCalendar"] header button,
+div[data-testid="stDateInputCalendar"] header button *,
+div[data-testid="stDateInputCalendar"] th { color: var(--text-primary) !important; }
 .stApp input::placeholder, .stApp textarea::placeholder,
 div[data-testid="stDialog"] textarea::placeholder,
 div[data-testid="stDialog"] input::placeholder { color: var(--text-muted) !important; opacity: 1; }
@@ -2477,7 +2489,8 @@ def generate_ai_study_plan(
 
     task_queue = []
     for _, row in incomplete.iterrows():
-        due_d = parse_date_iso_or_empty(row.get("due_date")) or (today + timedelta(days=7))
+        known_due = parse_date_iso_or_empty(row.get("due_date"))
+        due_d = known_due or (today + timedelta(days=7))
         days_until = max(0, (due_d - today).days)
         prio_val = priority_to_int(row.get("priority"))
         eta_raw = str(row.get("eta") or "")
@@ -2493,10 +2506,13 @@ def generate_ai_study_plan(
             "score": prio_val * (10.0 / max(1, days_until)),
             "eta_mins": parse_eta_to_mins(eta_raw),
             "days_until": days_until,
-            "repeat_daily": is_study or is_daily_recurring_task(eta_raw, title, notes),
+            "has_due": known_due is not None,
+            # Studying daily only makes sense when there's a test date to work toward
+            "repeat_daily": known_due is not None and (is_study or is_daily_recurring_task(eta_raw, title, notes)),
         })
 
-    task_queue.sort(key=lambda x: x["score"], reverse=True)
+    # Work with a due date gets the time first; undated work uses what's left
+    task_queue.sort(key=lambda x: (x["has_due"], x["score"]), reverse=True)
     plan = {DAYS_OF_WEEK[(today.weekday() + i) % 7]: {"busy": [], "slots": []} for i in range(7)}
 
     for i in range(7):
@@ -3089,6 +3105,18 @@ def show_prio_config_dialog(user_id: str, email: str):
         safe_rerun("app")
 
 
+def due_date_fields(current: Optional[date], key_prefix: str, key_suffix: str = "") -> str:
+    """Due date picker with a way to leave the date open. Returns an ISO date, or "" for no date."""
+    due = st.date_input("Due Date", value=current, key=f"{key_prefix}_due{key_suffix}")
+    if current is None:
+        # The picker starts empty, so there's nothing to uncheck once the date is known
+        st.caption("No due date yet. Pick one when you know it.")
+        no_date = False
+    else:
+        no_date = st.checkbox("No due date yet (ignores the date above)", key=f"{key_prefix}_no_due{key_suffix}")
+    return "" if no_date or not isinstance(due, date) else due.isoformat()
+
+
 @dialog_decorator("Create New Assignment")
 def show_add_assignment_dialog(user_id: str, prio_mode: str):
     courses = get_courses_cached(user_id) or ["MATH", "SCIENCE", "ENGLISH", "HISTORY", "OTHER"]
@@ -3100,7 +3128,7 @@ def show_add_assignment_dialog(user_id: str, prio_mode: str):
         course_choice = st.selectbox("Course", options=[""] + courses, index=0, key="add_course_choice")
         course_free = st.text_input("Or custom course name", value="", key="add_course_free")
         status = st.selectbox("Status", STATUS_OPTIONS, index=0, key="add_status")
-        due = st.date_input("Due Date", value=get_local_now().date(), key="add_due")
+        due_iso = due_date_fields(get_local_now().date(), "add")
 
         if prio_mode == "1 to 10 Scale (Slider)":
             prio_val_to_save = st.slider("Priority Rating (1 - 10)", 1, 10, 5, key="add_prio_slider")
@@ -3122,7 +3150,7 @@ def show_add_assignment_dialog(user_id: str, prio_mode: str):
             upsert_assignments([{
                 "id": str(uuid.uuid4()), "user_id": user_id,
                 "title": title.strip() or "Untitled Assignment", "course": course_val,
-                "due_date": due.isoformat() if isinstance(due, date) else "",
+                "due_date": due_iso,
                 "status": status, "priority": prio_val_to_save, "atype": atype,
                 "eta": eta.strip(), "created_at": get_local_now().isoformat(),
                 "notes": notes.strip(), "prev_status": status if status != "Done" else "Not Started",
@@ -3153,7 +3181,7 @@ def show_edit_assignment_dialog(user_id: str, aid: str, prio_mode: str):
         course_choice = st.selectbox("Course", options=[""] + courses, index=(0 if rec.get("course", "") not in courses else courses.index(rec.get("course", "")) + 1), key=f"edit_course_choice_{aid}")
         course_free = st.text_input("Or custom course name", value=rec.get("course", ""), key=f"edit_course_free_{aid}")
         status = st.selectbox("Status", STATUS_OPTIONS, index=(STATUS_OPTIONS.index(rec.get("status")) if rec.get("status") in STATUS_OPTIONS else 0), key=f"edit_status_{aid}")
-        due = st.date_input("Due Date", value=parse_date_iso_or_empty(rec.get("due_date")) or get_local_now().date(), key=f"edit_due_{aid}")
+        due_iso = due_date_fields(parse_date_iso_or_empty(rec.get("due_date")), "edit", f"_{aid}")
 
         curr_num = priority_to_int(rec.get("priority"))
         curr_lbl = priority_to_label(curr_num)
@@ -3182,7 +3210,7 @@ def show_edit_assignment_dialog(user_id: str, aid: str, prio_mode: str):
             upsert_assignments([{
                 "id": aid, "user_id": user_id, "title": title.strip(),
                 "course": (course_free.strip() or course_choice or "GENERAL").upper(),
-                "due_date": due.isoformat() if isinstance(due, date) else "",
+                "due_date": due_iso,
                 "status": status, "priority": prio_val_to_save, "atype": atype,
                 "eta": eta.strip(), "notes": notes.strip(),
                 "created_at": rec.get("created_at") or get_local_now().isoformat(),
@@ -4086,7 +4114,7 @@ def render_completed_recovery_fragment(user_id: str, email: str, is_light: bool)
             due_d = parse_date_iso_or_empty(row.get("due_date"))
             rc1, rc2 = st.columns([5.5, 1.5])
             with rc1:
-                st.markdown(f"<div class='recovery-card'><div>{get_course_badge_html(row.get('course', 'GENERAL'), is_light=is_light)} &nbsp; <span class='slot-title-text'>{safe_html(row.get('title', 'Assignment'))}</span> <span class='slot-meta-text'>(Due {format_mdy(due_d)} • {row.get('atype', 'Homework')})</span></div></div>", unsafe_allow_html=True)
+                st.markdown(f"<div class='recovery-card'><div>{get_course_badge_html(row.get('course', 'GENERAL'), is_light=is_light)} &nbsp; <span class='slot-title-text'>{safe_html(row.get('title', 'Assignment'))}</span> <span class='slot-meta-text'>({f'Due {format_mdy(due_d)}' if due_d else 'No due date'} • {row.get('atype', 'Homework')})</span></div></div>", unsafe_allow_html=True)
             with rc2:
                 st.button("Restore Task", key=f"rec_task_{aid}", on_click=restore_single_assignment, args=(row.to_dict(),), use_container_width=True)
     else:
