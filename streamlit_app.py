@@ -2400,38 +2400,72 @@ def next_busy_date(item: Dict[str, Any], today: date) -> Optional[date]:
     return today + timedelta(days=(DAYS_OF_WEEK.index(item["day"]) - today.weekday()) % 7)
 
 
-def get_busy_mode(item: Dict[str, Any], today: date) -> str:
-    """'on', 'skip' (off for the next one only), or 'off'. A skip ends by itself once its date has passed."""
-    if item.get("off"):
-        return "off"
-    next_day = next_busy_date(item, today)
-    return "skip" if next_day and item.get("skip_date") == next_day.isoformat() else "on"
+def get_busy_off(item: Dict[str, Any], field: str, today: date) -> Optional[Dict[str, str]]:
+    """How this busy time is switched off, or None when it's on. An off period ends by itself once its date has passed.
+
+    field is "off" for one busy time, or "paused" for the switch that covers all of them.
+    Modes: "always", "until" (counts again on the date), "day" (off on that date only).
+    """
+    saved = item.get(field)
+    if field == "off" and not saved and item.get("skip_date"):  # Saved by the first version of this menu
+        saved = {"mode": "day", "date": item["skip_date"]}
+    if not saved:
+        return None
+    if not isinstance(saved, dict) or saved.get("mode") not in ("until", "day"):
+        return {"mode": "always"}
+    try:
+        end = date.fromisoformat(str(saved.get("date")))
+    except ValueError:
+        return None
+    still_off = end > today if saved["mode"] == "until" else end >= today
+    return {"mode": saved["mode"], "date": end.isoformat()} if still_off else None
 
 
-def is_busy_active(item: Dict[str, Any], today: date) -> bool:
-    return not item.get("paused") and get_busy_mode(item, today) == "on"
+def is_busy_active(item: Dict[str, Any], on_date: date, today: date) -> bool:
+    """Whether the plan for on_date should work around this busy time."""
+    for field in ("off", "paused"):
+        off = get_busy_off(item, field, today)
+        if off and (
+            off["mode"] == "always"
+            or (off["mode"] == "until" and on_date.isoformat() < off["date"])
+            or (off["mode"] == "day" and on_date.isoformat() == off["date"])
+        ):
+            return False
+    return True
 
 
-def on_busy_mode_change(user_id: str, block_id: str, widget_key: str) -> None:
-    mode, today = st.session_state.get(widget_key), get_local_now().date()
+def set_busy_off(user_id: str, block_id: Optional[str], off: Optional[Dict[str, str]]) -> None:
+    """Saves the switch for one busy time, or for all of them when block_id is None."""
+    field, drop = ("paused", ("paused",)) if block_id is None else ("off", ("off", "skip_date"))
     updated = []
     for item in get_schedule_cached(user_id):
-        if item.get("id") == block_id:
-            item = {k: v for k, v in item.items() if k not in ("off", "skip_date")}
-            next_day = next_busy_date(item, today)
-            if mode == "off":
-                item["off"] = True
-            elif mode == "skip" and next_day:
-                item["skip_date"] = next_day.isoformat()
+        if block_id is None or item.get("id") == block_id:
+            item = {k: v for k, v in item.items() if k not in drop}
+            if off:
+                item[field] = off
         updated.append(item)
     _write_schedule_file(user_id, updated)
 
 
-def on_busy_master_change(user_id: str, widget_key: str) -> None:
-    """Pauses or resumes every busy time without changing each one's own setting."""
-    paused = not st.session_state.get(widget_key, True)
-    updated = [{k: v for k, v in item.items() if k != "paused"} for item in get_schedule_cached(user_id)]
-    _write_schedule_file(user_id, [{**item, "paused": True} for item in updated] if paused else updated)
+def on_busy_switch(user_id: str, block_id: Optional[str], key: str) -> None:
+    set_busy_off(user_id, block_id, None if st.session_state.get(f"{key}_on", True) else {"mode": "always"})
+
+
+def on_busy_choice(user_id: str, block_id: Optional[str], key: str, single_day: str) -> None:
+    mode = st.session_state.get(f"{key}_choice")
+    if mode == "day":
+        off = {"mode": "day", "date": single_day}
+    elif mode == "until":
+        off = {"mode": "until", "date": (get_local_now().date() + timedelta(days=7)).isoformat()}
+    else:
+        off = {"mode": "always"} if mode == "always" else None
+    set_busy_off(user_id, block_id, off)
+
+
+def on_busy_until_date(user_id: str, block_id: Optional[str], key: str) -> None:
+    picked = st.session_state.get(f"{key}_date")
+    if picked:
+        set_busy_off(user_id, block_id, {"mode": "until", "date": picked.isoformat()})
 
 
 def on_daily_slot_check(slot_key: str, task_title: str, slot_dict: Dict[str, Any], user_id: str):
@@ -2565,7 +2599,7 @@ def generate_ai_study_plan(
         day_start = max(default_start, now_mins) if i == 0 else default_start
 
         busy_intervals = []
-        for ev in [s for s in schedule if s.get("day") == day_name and is_busy_active(s, today)]:
+        for ev in [s for s in schedule if s.get("day") == day_name and is_busy_active(s, day_date, today)]:
             st_t, end_t = parse_time_str(ev.get("start")), parse_time_str(ev.get("end"))
             if st_t and end_t:
                 busy_intervals.append((st_t.hour * 60 + st_t.minute, end_t.hour * 60 + end_t.minute))
@@ -3953,10 +3987,30 @@ def render_shs_bell_schedule_fragment(user_id: str, email: str, is_light: bool):
         )
 
 
+def render_busy_switch(user_id: str, block_id: Optional[str], key: str, label: str, off: Optional[Dict[str, str]], single_day: date, today: date, disabled: bool = False) -> None:
+    """A switch that's normally on. Turning it off shows the choices for how long."""
+    # The saved schedule decides what these show, so a finished off period goes back to on by itself
+    st.session_state[f"{key}_on"] = off is None
+    st.toggle(label, key=f"{key}_on", on_change=on_busy_switch, args=(user_id, block_id, key), disabled=disabled)
+    if off is None or disabled:
+        return
+    day_label = "Off only for today" if single_day == today else f"Off only for {single_day.strftime('%a, %b')} {single_day.day}"
+    choices = {"on": "Keep it on", "until": "Off until a date", "always": "Off until I turn it back on", "day": day_label}
+    st.session_state[f"{key}_choice"] = off["mode"]
+    st.radio(
+        f"How long to turn off: {label}", list(choices), key=f"{key}_choice", format_func=choices.get, label_visibility="collapsed",
+        on_change=on_busy_choice, args=(user_id, block_id, key, single_day.isoformat()),
+    )
+    if off["mode"] == "until":
+        st.session_state[f"{key}_date"] = date.fromisoformat(off["date"])
+        st.date_input("Turns back on", key=f"{key}_date", min_value=today + timedelta(days=1), on_change=on_busy_until_date, args=(user_id, block_id, key))
+
+
 def render_busy_times(user_id: str, show_switches: bool = True) -> None:
     user_schedule = list(get_schedule_cached(user_id))
     today = get_local_now().date()
-    all_paused = bool(user_schedule) and all(item.get("paused") for item in user_schedule)
+    # The switch for all of them is saved on every item, so any one of them can answer for the rest
+    paused = get_busy_off(user_schedule[0], "paused", today) if user_schedule else None
     st.markdown("<div class='section-heading stack-on-phone'>Busy Times</div>", unsafe_allow_html=True)
     st.caption("Add practices, clubs, or anything else that repeats every week.")
 
@@ -3982,7 +4036,7 @@ def render_busy_times(user_id: str, show_switches: bool = True) -> None:
                     "id": str(uuid.uuid4()), "day": s_day, "title": s_title.strip(),
                     "start": st_time.strftime("%I:%M %p").lstrip("0"),
                     "end": end_time.strftime("%I:%M %p").lstrip("0"),
-                    **({"paused": True} if all_paused else {}),
+                    **({"paused": paused} if paused else {}),
                 })
                 _write_schedule_file(user_id, user_schedule)
 
@@ -3990,12 +4044,8 @@ def render_busy_times(user_id: str, show_switches: bool = True) -> None:
         day = item.get("day")
         return (DAYS_OF_WEEK.index(day) if day in DAYS_OF_WEEK else 7, parse_time_str(item.get("start")) or time(0, 0))
 
-    # The saved schedule decides what each switch shows, so a finished skip goes back to On by itself
     if show_switches and user_schedule:
-        st.session_state["busy_master_toggle"] = not all_paused
-        st.toggle("Plan around busy times", key="busy_master_toggle", on_change=on_busy_master_change, args=(user_id, "busy_master_toggle"))
-        if all_paused:
-            st.caption("All busy times are off. Turn this back on and each one goes back to its own setting.")
+        render_busy_switch(user_id, None, "busy_all", "Plan around busy times", paused, today, today)
 
     for idx, item in enumerate(sorted(user_schedule, key=_week_order)):
         b_id = item.get("id", str(idx))
@@ -4010,13 +4060,9 @@ def render_busy_times(user_id: str, show_switches: bool = True) -> None:
             st.button("Remove", key=f"del_sched_{b_id}", on_click=on_remove_schedule_block, args=(user_id, b_id), use_container_width=True)
         next_day = next_busy_date(item, today)
         if show_switches and next_day:
-            mode_key = f"busy_mode_{b_id}"
-            mode_labels = {"on": "On", "skip": f"Off for {next_day.strftime('%a, %b')} {next_day.day} only", "off": "Off until I turn it on"}
-            st.session_state[mode_key] = get_busy_mode(item, today)
-            st.selectbox(
-                f"When {item.get('title')} counts", list(mode_labels), key=mode_key, format_func=mode_labels.get, disabled=all_paused,
-                label_visibility="collapsed", on_change=on_busy_mode_change, args=(user_id, b_id, mode_key),
-            )
+            # With everything switched off, the single switches wait until the main one is back on
+            all_off = bool(paused) and paused["mode"] == "always"
+            render_busy_switch(user_id, b_id, f"busy_{b_id}", "Counts in my plan", get_busy_off(item, "off", today), next_day, today, disabled=all_off)
 
 
 def render_daily_limits(user_id: str) -> None:
