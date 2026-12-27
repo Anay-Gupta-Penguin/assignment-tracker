@@ -22,7 +22,7 @@ function change(action, id, status) {
 // ---------- State ----------
 const $ = (id) => document.getElementById(id);
 const STATUSES = ["Not Started", "In Progress", "Done"];
-let data = { tasks: [], today: "", undated: 0 };
+let data = { tasks: [], events: [], today: "", undated: 0 };
 let filter = "";
 let openId = null;
 let month = null;
@@ -204,11 +204,35 @@ function renderBoard(all) {
   return board;
 }
 
+// ---------- Events ----------
+// Events follow the search box, and step aside when one course is picked
+function events() {
+  if ($("course").value) return [];
+  const words = $("search").value.toLowerCase().split(/\s+/).filter(Boolean);
+  return (data.events || [])
+    .filter((ev) => words.every((w) => (ev.title + " " + ev.notes).toLowerCase().includes(w)))
+    .sort((a, b) => (a.sort < b.sort ? -1 : a.sort > b.sort ? 1 : 0));
+}
+const isOn = (ev, iso) => iso >= ev.date && iso <= (ev.end_date || ev.date);
+
+function eventCard(ev) {
+  const short = (iso) => asDate(iso).toLocaleDateString("en-US", { month: "short", day: "numeric" });
+  const times = [ev.start, ev.end].filter(Boolean).join(" – ") || "All day";
+  return el("article", { class: "card event", "data-id": "event-" + ev.id },
+    el("div", { class: "row" },
+      el("div", { class: "open" },
+        el("span", { class: "title" }, ev.title),
+        el("span", { class: "meta" }, (ev.end_date ? short(ev.date) + " – " + short(ev.end_date) + ", " : "") + times),
+        ev.notes && el("span", { class: "meta notes" }, ev.notes)),
+      el("button", { class: "btn edit", type: "button", "aria-label": "Edit event " + ev.title, onclick: () => change("edit_event", ev.id) }, "Edit")));
+}
+
 function renderCalendar(all) {
   const open = all.filter((t) => t.status !== "Done" || finished.has(t.id));
   if (!month) month = [+data.today.slice(0, 4), +data.today.slice(5, 7) - 1];
   if (!day) day = data.today;
   const [y, m] = month;
+  const evs = events();
   const move = (by) => () => {
     const next = new Date(y, m + by, 1);
     month = [next.getFullYear(), next.getMonth()];
@@ -220,26 +244,35 @@ function renderCalendar(all) {
   for (let d = 1; d <= total; d++) {
     const iso = isoOf(y, m, d);
     const due = open.filter((t) => t.due === iso);
+    const on = evs.filter((ev) => isOn(ev, iso));
+    const chips = [
+      ...on.map((ev) => el("span", { class: "chip event" }, ev.title)),
+      ...due.map((t) => el("span", { class: "chip", color: t.color }, t.title)),
+    ];
     grid.append(el("button", {
       class: "day" + (iso === data.today ? " is-today" : ""), type: "button", "data-focus": "day-" + iso, "aria-pressed": String(iso === day),
-      "aria-label": asDate(iso).toLocaleDateString("en-US", { month: "long", day: "numeric" }) + ", " + due.length + " due",
+      "aria-label": asDate(iso).toLocaleDateString("en-US", { month: "long", day: "numeric" }) + ", " + due.length + " due" + (on.length ? ", " + on.length + (on.length === 1 ? " event" : " events") : ""),
       onclick: () => {
         day = iso;
         render();
       },
-    }, el("span", { class: "num" }, String(d)), ...due.slice(0, 2).map((t) => el("span", { class: "chip", color: t.color }, t.title)), due.length > 2 && el("span", { class: "count" }, "+" + (due.length - 2) + " more")));
+    }, el("span", { class: "num" }, String(d)), ...chips.slice(0, 2), chips.length > 2 && el("span", { class: "count" }, "+" + (chips.length - 2) + " more")));
   }
   const picked = open.filter((t) => t.due === day);
+  const dayEvents = evs.filter((ev) => isOn(ev, day));
+  const dayName = asDate(day).toLocaleDateString("en-US", { weekday: "long", month: "long", day: "numeric" });
   const undated = open.filter((t) => !t.due);
   return el("div", {},
     el("div", { class: "cal-head" },
       el("h2", {}, new Date(y, m, 1).toLocaleDateString("en-US", { month: "long", year: "numeric" })),
       el("div", {},
+        el("button", { class: "btn add", type: "button", "data-focus": "add-event", title: "Add an event on " + dayName, onclick: () => change("add_event", day) }, "+ Event"),
         el("button", { class: "btn", type: "button", "data-focus": "prev", onclick: move(-1) }, "Previous"),
         el("button", { class: "btn", type: "button", "data-focus": "next", onclick: move(1) }, "Next"))),
     grid,
+    dayEvents.length && el("div", { class: "list" }, el("h2", {}, "Events on " + dayName), ...dayEvents.map(eventCard)),
     el("div", { class: "list" },
-      el("h2", {}, "Due " + asDate(day).toLocaleDateString("en-US", { weekday: "long", month: "long", day: "numeric" })),
+      el("h2", {}, "Due " + dayName),
       ...(picked.length ? picked.map(listCard) : [el("div", { class: "meta" }, "Nothing due this day.")])),
     undated.length && el("div", { class: "list" }, el("h2", {}, "No Due Date", el("small", {}, String(undated.length))), ...undated.map(listCard)));
 }
