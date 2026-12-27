@@ -75,6 +75,13 @@ h2 small { font-size: .82rem; font-weight: 700; color: var(--text-muted); }
 .day .num { font-size: .8rem; font-weight: 700; color: var(--text-secondary); }
 .day.is-today .num { background: var(--accent); color: var(--on-accent-text); border-radius: 6px; padding: 0 6px; align-self: flex-start; }
 .chip { font-size: .72rem; font-weight: 600; border-left: 3px solid var(--c); padding-left: 5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.chip.event { background: var(--accent); color: var(--on-accent-text); border: 0; border-radius: 5px; padding: 1px 6px; }
+.event.card { border-left-color: var(--accent); }
+.event .row { grid-template-columns: minmax(0, 1fr) auto; }
+.event .open { cursor: default; }
+.event .notes { white-space: pre-wrap; font-weight: 500; }
+.btn.add { background: var(--accent); border-color: var(--accent); color: var(--on-accent-text); }
+.btn.add:hover { filter: brightness(1.1); }
 .count { font-size: .72rem; font-weight: 700; color: var(--text-muted); }
 
 .empty { text-align: center; padding: 44px 10px; color: var(--text-secondary); }
@@ -95,5 +102,7 @@ h2 small { font-size: .82rem; font-weight: 700; color: var(--text-muted); }
   .col { min-height: 0; }
   .day { min-height: 50px; padding: 4px; }
   .chip { height: 5px; padding: 0; border: 0; border-radius: 3px; background: var(--c); color: transparent; }
+  .chip.event { height: 5px; padding: 0; border-radius: 3px; color: transparent; }
+  .cal-head { flex-wrap: wrap; gap: 8px; }
   .count { display: none; }
 }
