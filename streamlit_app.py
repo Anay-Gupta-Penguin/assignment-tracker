@@ -1254,6 +1254,7 @@ SYSTEM_TITLES = {
     "__SYSTEM_SEEN_RELEASES__",
     "__SYSTEM_THEME_CONFIG__",
     "__SYSTEM_SHS_CONFIG__",
+    "__SYSTEM_EVENTS__",
 }
 
 
@@ -1840,9 +1841,9 @@ def clear_all_session_caches():
     for k in [
         "df_cached", "cfg_courses", "cfg_schedule", "cfg_prio_mode",
         "cfg_max_work", "cfg_completed_slots", "cfg_completed_slots_date",
-        "cfg_seen_updates", "cfg_seen_releases", "cfg_theme", "cfg_shs",
+        "cfg_seen_updates", "cfg_seen_releases", "cfg_theme", "cfg_shs", "cfg_events",
         "_ai_plan_result", "_undo_slot_state", "_hydrated_uid",
-        "_pending_edit_aid", "_global_feature_statuses",
+        "_pending_edit_aid", "_pending_event", "_global_feature_statuses",
         "_all_registered_features", "_open_feedback_prefill", "_widget_script", "_companion_link", "_phone_link_to_copy", "_phone_suggestion_hidden", "_dismissed_announcements",
     ]:
         st.session_state.pop(k, None)
@@ -1898,6 +1899,7 @@ def hydrate_user_session(user_id: str, force: bool = False) -> None:
 
     courses: List[str] = []
     schedule: List[Dict[str, Any]] = []
+    events: List[Dict[str, Any]] = []
     prio_mode: Optional[str] = None
     max_work: Dict[str, int] = {d: 60 for d in DAYS_OF_WEEK}
     completed_slots: Dict[str, Dict[str, Any]] = {}
@@ -1930,6 +1932,13 @@ def hydrate_user_session(user_id: str, force: bool = False) -> None:
                 parsed = json.loads(str(r_notes or "[]"))
                 if isinstance(parsed, list):
                     schedule = parsed
+            except Exception:
+                pass
+        elif r_title == "__SYSTEM_EVENTS__":
+            try:
+                parsed = json.loads(str(r_notes or "[]"))
+                if isinstance(parsed, list):
+                    events = [ev for ev in parsed if isinstance(ev, dict) and ev.get("id") and parse_date_iso_or_empty(ev.get("date"))]
             except Exception:
                 pass
         elif r_title == "__SYSTEM_PRIO_CONFIG__":
@@ -2004,6 +2013,7 @@ def hydrate_user_session(user_id: str, force: bool = False) -> None:
     st.session_state["df_cached"] = pd.DataFrame(assignment_rows) if assignment_rows else pd.DataFrame(columns=cols)
     st.session_state["cfg_courses"] = courses
     st.session_state["cfg_schedule"] = schedule
+    st.session_state["cfg_events"] = events
     st.session_state["cfg_prio_mode"] = prio_mode
     st.session_state["cfg_max_work"] = max_work
     st.session_state["cfg_completed_slots"] = completed_slots
@@ -2037,6 +2047,16 @@ def _write_schedule_file(user_id: str, schedule: List[Dict[str, Any]]) -> None:
     st.session_state["cfg_schedule"] = schedule
     st.session_state.pop("_ai_plan_result", None)
     _run_bg_sql(_db_upsert_config_worker, _cfg_uuid("user_schedule_config", user_id), user_id, "__SYSTEM_SCHEDULE__", json.dumps(schedule), get_local_now().isoformat())
+
+
+def get_events_cached(user_id: str) -> List[Dict[str, Any]]:
+    hydrate_user_session(user_id)
+    return st.session_state.get("cfg_events", [])
+
+
+def _write_events(user_id: str, events: List[Dict[str, Any]]) -> None:
+    st.session_state["cfg_events"] = events
+    _run_bg_sql(_db_upsert_config_worker, _cfg_uuid("user_events_config", user_id), user_id, "__SYSTEM_EVENTS__", json.dumps(events), get_local_now().isoformat())
 
 
 def get_prio_cached(user_id: str) -> Optional[str]:
@@ -3312,6 +3332,67 @@ def show_edit_assignment_dialog(user_id: str, aid: str, prio_mode: str):
             safe_rerun("app")
 
 
+@dialog_decorator("Calendar Event")
+def show_event_dialog(user_id: str, pending: Dict[str, str]):
+    """Adds an event on pending["date"], or edits the one with pending["id"]."""
+    events = get_events_cached(user_id)
+    eid = pending.get("id")
+    rec = next((ev for ev in events if ev["id"] == eid), None)
+    if eid and not rec:
+        st.warning("This event no longer exists.")
+        return
+    rec = rec or {}
+    first_day = parse_date_iso_or_empty(rec.get("date") or pending.get("date")) or get_local_now().date()
+    key = eid or f"new_{first_day.isoformat()}"
+
+    with st.form("calendar_event_form"):
+        title = st.text_input("Event name", value=rec.get("title", ""), max_chars=100, placeholder="e.g. Band concert", key=f"event_title_{key}")
+        start_day = st.date_input("Date", value=first_day, key=f"event_date_{key}")
+        many_days = st.checkbox("Lasts more than one day", value=bool(rec.get("end_date")), key=f"event_many_{key}")
+        end_day = st.date_input("Last day (only for longer events)", value=parse_date_iso_or_empty(rec.get("end_date")) or first_day, key=f"event_end_date_{key}")
+        c_start, c_end = st.columns(2)
+        with c_start:
+            start_raw = st.text_input("Starts (optional)", value=rec.get("start", ""), placeholder="6:30 PM", key=f"event_start_{key}")
+        with c_end:
+            end_raw = st.text_input("Ends (optional)", value=rec.get("end", ""), placeholder="8:00 PM", key=f"event_stop_{key}")
+        st.caption("Leave the times empty for an all-day event.")
+        notes = st.text_area("Notes", value=rec.get("notes", ""), max_chars=1000, key=f"event_notes_{key}")
+
+        c_save, c_del = st.columns(2)
+        with c_save:
+            save_click = st.form_submit_button("Save Event" if eid else "Add Event")
+        with c_del:
+            delete_click = st.form_submit_button("Delete Event") if eid else False
+
+        if delete_click:
+            _write_events(user_id, [ev for ev in events if ev["id"] != eid])
+            safe_rerun("app")
+        elif save_click:
+            start_t, end_t = parse_time_str(start_raw), parse_time_str(end_raw)
+            if not title.strip():
+                st.error("Give it a name first.")
+            elif not start_day or (many_days and not end_day):
+                st.error("Pick a date first.")
+            elif many_days and end_day <= start_day:
+                st.error("The last day needs to be after the first day.")
+            elif (start_raw.strip() and not start_t) or (end_raw.strip() and not end_t):
+                st.error("Write times like 6:30 PM.")
+            elif end_t and not start_t:
+                st.error("Add a start time too.")
+            elif start_t and end_t and not many_days and end_t <= start_t:
+                st.error("The end time needs to be after the start time.")
+            else:
+                event = {
+                    "id": eid or str(uuid.uuid4()), "title": title.strip(), "date": start_day.isoformat(),
+                    "end_date": end_day.isoformat() if many_days else "",
+                    "start": start_t.strftime("%I:%M %p").lstrip("0") if start_t else "",
+                    "end": end_t.strftime("%I:%M %p").lstrip("0") if end_t else "",
+                    "notes": notes.strip(),
+                }
+                _write_events(user_id, [event if ev["id"] == eid else ev for ev in events] if eid else events + [event])
+                safe_rerun("app")
+
+
 # -----------------------
 # Home Screen Widget (Scriptable script + the server in widget-api/)
 # -----------------------
@@ -3793,6 +3874,12 @@ def apply_assignments_app_changes(user_id: str) -> None:
             continue
         last_saved = n
         st.session_state["_assignments_app_ack"] = n
+        if change.get("action") == "add_event":
+            st.session_state["_pending_event"] = {"date": str(change.get("id") or "")}
+            continue
+        if change.get("action") == "edit_event":
+            st.session_state["_pending_event"] = {"id": str(change.get("id") or "")}
+            continue
         # Only this student's own assignments are in the table, so another id is ignored
         df_all = get_assignments_cached(user_id)
         row = df_all[df_all["id"] == str(change.get("id"))]
@@ -3810,7 +3897,7 @@ def apply_assignments_app_changes(user_id: str) -> None:
 
 def _render_assignments_app(user_id: str, email: str, user_prio_mode: str, is_light: bool, theme_css: str) -> None:
     apply_assignments_app_changes(user_id)
-    if st.session_state.get("_pending_edit_aid"):
+    if st.session_state.get("_pending_edit_aid") or st.session_state.get("_pending_event"):
         safe_rerun("app")
 
     df_all = sort_tasks(get_assignments_cached(user_id))
@@ -3826,9 +3913,16 @@ def _render_assignments_app(user_id: str, email: str, user_prio_mode: str, is_li
             "priority": format_priority_display(priority_to_int(row.get("priority")), user_prio_mode),
             "eta": str(row.get("eta") or "").strip(), "notes": str(row.get("notes") or "").strip(),
         })
+    events = []
+    for ev in get_events_cached(user_id):
+        start_t = parse_time_str(ev.get("start"))
+        events.append({
+            **{k: str(ev.get(k) or "") for k in ("id", "title", "date", "end_date", "start", "end", "notes")},
+            "sort": start_t.strftime("%H:%M") if start_t else "",
+        })
     assignments_component(
         data={
-            "tasks": tasks, "today": get_local_now().date().isoformat(), "light": is_light,
+            "tasks": tasks, "events": events, "today": get_local_now().date().isoformat(), "light": is_light,
             "ack": st.session_state.get("_assignments_app_ack", 0),
             "theme": {k: v.strip() for k, v in re.findall(r"--([a-z-]+):\s*([^;{}]+);", theme_css)},
         },
@@ -4457,6 +4551,7 @@ def main():
 
     # Modal Routing
     pending_edit_aid = st.session_state.pop("_pending_edit_aid", None)
+    pending_event = st.session_state.pop("_pending_event", None)
     prefill_fb = st.session_state.pop("_open_feedback_prefill", None)
     seen_ver = get_seen_updates_cached(user_id)
 
@@ -4476,6 +4571,8 @@ def main():
         show_announcements_dialog(email)
     elif pending_edit_aid:
         show_edit_assignment_dialog(user_id, pending_edit_aid, user_prio_mode)
+    elif pending_event:
+        show_event_dialog(user_id, pending_event)
     elif clicked_actions.get("courses"):
         show_manage_courses_dialog(user_id)
     elif clicked_actions.get("widget") and widget_enabled:
