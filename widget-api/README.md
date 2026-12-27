@@ -26,3 +26,7 @@ The Widget button starts out visible only to the admin. Try it on your own phone
 Everyone's phone downloads `public/widget.js` when the widget refreshes. Once a change to that file is merged into `main`, every widget updates itself. If a new version has an error, phones keep using the last one that worked.
 
 This also means anyone who can change this repo or the Vercel project can change what runs in Scriptable on everyone's phone. Turn on two-factor sign-in for both GitHub and Vercel.
+
+## The phone version
+
+`public/companion` is a full-screen version of the tracker for phones. The tracker notices when someone is on a phone and offers it. Each phone gets linked to one account, with a link that works once. To turn it off, set **Phone Version** to Admin Only in Releases.

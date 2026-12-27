@@ -1,0 +1,14 @@
+{
+  "name": "Assignment Tracker",
+  "short_name": "Tracker",
+  "start_url": "/companion/index.html",
+  "scope": "/companion/",
+  "display": "fullscreen",
+  "background_color": "#100f1f",
+  "theme_color": "#4f46e5",
+  "icons": [
+    { "src": "/companion/icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any" },
+    { "src": "/companion/icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any" },
+    { "src": "/companion/icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable" }
+  ]
+}
