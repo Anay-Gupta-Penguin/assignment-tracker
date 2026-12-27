@@ -38,7 +38,7 @@ except Exception:
     HAS_PIL = False
 
 CURRENT_APP_VERSION = "4.2"
-ADMIN_EMAILS = {"30guptaa@simsburyschools.net"}
+ADMIN_EMAILS = {"30guptaa@simsburyschools.net"}  # also in widget-api/api/widget.py
 
 
 def is_admin_user(email: str) -> bool:
@@ -56,6 +56,14 @@ FEATURE_REGISTRY: Dict[str, Dict[str, str]] = {
         "location_hint": "Widget button in the top toolbar",
         "beta_summary": "See your assignments and classes on your Home Screen or Lock Screen, using the free Scriptable app.",
         "release_summary": "You can now put your assignments and class schedule on your iPhone or iPad Home Screen. Tap Widget at the top to set it up!",
+    },
+    "phone_version": {
+        "name": "Phone Version",
+        "version": "4.3",
+        "default_status": "released",
+        "location_hint": "Phone button in the top toolbar",
+        "beta_summary": "Your assignments, calendar, and classes on one simple screen made for phones.",
+        "release_summary": "There's now a version made for phones! Open the tracker on your phone and it will offer it, or tap Phone at the top.",
     },
     "assignments_app": {
         "name": "New Assignments View",
@@ -414,7 +422,7 @@ li[aria-selected="true"] {
     color: var(--text-primary) !important;
 }
 
-.stButton > button, div[data-testid="stFormSubmitButton"] > button {
+.stButton > button, div[data-testid="stLinkButton"] a, div[data-testid="stFormSubmitButton"] > button {
     background-color: var(--btn-bg) !important;
     color: var(--text-primary) !important;
     border: 1.5px solid var(--card-border) !important;
@@ -422,10 +430,10 @@ li[aria-selected="true"] {
     font-weight: 700 !important;
     transition: all 0.15s ease;
 }
-.stButton > button p, div[data-testid="stFormSubmitButton"] > button p {
+.stButton > button p, div[data-testid="stLinkButton"] a p, div[data-testid="stFormSubmitButton"] > button p {
     color: var(--text-primary) !important;
 }
-.stButton > button:hover, div[data-testid="stFormSubmitButton"] > button:hover {
+.stButton > button:hover, div[data-testid="stLinkButton"] a:hover, div[data-testid="stFormSubmitButton"] > button:hover {
     background-color: var(--btn-hover-bg) !important;
     border-color: var(--accent-readable) !important;
     box-shadow: 0 4px 12px var(--accent-glow) !important;
@@ -1078,6 +1086,9 @@ div[data-testid="stMarkdownContainer"]:has(.announce-box) { margin-bottom: 0 !im
     div[data-testid="stRadio"] > div[role="radiogroup"] > label { padding: 6px 10px !important; }
     div[data-testid="stRadio"] > div[role="radiogroup"] > label p { font-size: 0.75rem !important; }
     label[data-testid="stRadioOption"] { padding: 6px 10px !important; }
+    /* The sign-in box uses the full width instead of the middle column */
+    div[data-testid="stHorizontalBlock"]:has(.st-key-terminal_mode) > div[data-testid="stColumn"]:not(:has(.st-key-terminal_mode)) { display: none !important; }
+    div[data-testid="stHorizontalBlock"]:has(.st-key-terminal_mode) > div[data-testid="stColumn"] { flex: 1 1 100% !important; width: 100% !important; }
     label[data-testid="stRadioOption"] p { font-size: 0.75rem !important; }
     div[data-testid="stVerticalBlockBorderWrapper"],
     div[data-testid="stColumn"] div[data-testid="stVerticalBlock"] > div > div[data-testid="stVerticalBlock"]:has(.card-task-title),
@@ -1832,7 +1843,7 @@ def clear_all_session_caches():
         "cfg_seen_updates", "cfg_seen_releases", "cfg_theme", "cfg_shs",
         "_ai_plan_result", "_undo_slot_state", "_hydrated_uid",
         "_pending_edit_aid", "_global_feature_statuses",
-        "_all_registered_features", "_open_feedback_prefill", "_widget_script", "_dismissed_announcements",
+        "_all_registered_features", "_open_feedback_prefill", "_widget_script", "_companion_link", "_phone_link_to_copy", "_phone_suggestion_hidden", "_dismissed_announcements",
     ]:
         st.session_state.pop(k, None)
 
@@ -2693,6 +2704,9 @@ def render_terminal_auth_page():
                             hydrate_user_session(res["data"]["id"], force=True)
                             auth_container.empty()
                             safe_rerun("app")
+            if is_on_phone() and get_phone_version_url() and get_global_feature_statuses().get("phone_version") != "admin_only":
+                st.caption("There's a version made for phones. The first time, sign in here to get your link. After that, just open it.")
+                st.link_button("Open Phone Version", get_phone_version_url(), use_container_width=True)
 
 
 # -----------------------
@@ -3324,19 +3338,27 @@ def get_tracker_url() -> str:
     return match.group(0) if match else ""
 
 
-def create_widget_script(user_id: str) -> str:
-    """Build this student's copy of the widget script, with a setup key that works once."""
+def create_setup_key(user_id: str, kind: str) -> str:
+    """A key that links one device to this account. It works once, and stops working after an hour.
+
+    Making a new one cancels the last unused one of the same kind ("widget" or "phone").
+    """
     setup_key = secrets.token_hex(16)
     with engine.begin() as conn:
-        conn.execute(text("DELETE FROM widget_links WHERE user_id = :uid AND linked_at IS NULL"), {"uid": user_id})
+        conn.execute(text("DELETE FROM widget_links WHERE user_id = :uid AND linked_at IS NULL AND device_id LIKE :kind"), {"uid": user_id, "kind": f"setup-{kind}-%"})
         conn.execute(
             text("INSERT INTO widget_links (device_id, pair_code, user_id) VALUES (:d, :code, :uid)"),
-            {"d": f"setup-{uuid.uuid4()}", "code": setup_key, "uid": user_id},
+            {"d": f"setup-{kind}-{uuid.uuid4()}", "code": setup_key, "uid": user_id},
         )
+    return setup_key
+
+
+def create_widget_script(user_id: str) -> str:
+    """Build this student's copy of the widget script."""
     script = WIDGET_SCRIPT_PATH.read_text(encoding="utf-8")
     for placeholder, value in {
         "__API_URL__": get_widget_api_url(),
-        "__SETUP_KEY__": setup_key,
+        "__SETUP_KEY__": create_setup_key(user_id, "widget"),
         "__TRACKER_URL__": get_tracker_url(),
     }.items():
         script = script.replace(placeholder, json.dumps(value))
@@ -3355,6 +3377,23 @@ def get_linked_widgets(user_id: str) -> List[Dict[str, Any]]:
 def on_unlink_widget(user_id: str, device_id: str) -> None:
     with engine.begin() as conn:
         conn.execute(text("DELETE FROM widget_links WHERE device_id = :d AND user_id = :uid"), {"d": device_id, "uid": user_id})
+
+
+def render_linked_devices(user_id: str) -> None:
+    linked = get_linked_widgets(user_id)
+    if linked:
+        st.markdown("**Your linked devices**")
+        for w in linked:
+            seen = w.get("last_seen") or w["linked_at"]
+            try:
+                seen = seen.astimezone(get_local_now().tzinfo)
+            except Exception:
+                pass
+            c1, c2 = st.columns([3, 1.2])
+            with c1:
+                st.markdown(f"<span class='sched-item-text'>Last updated {seen.strftime('%b %d, %I:%M %p')}</span>", unsafe_allow_html=True)
+            with c2:
+                st.button("Unlink", key=f"unlink_widget_{w['device_id'][:12]}", on_click=on_unlink_widget, args=(user_id, w["device_id"]), use_container_width=True)
 
 
 @dialog_decorator("Home Screen Widget")
@@ -3382,20 +3421,70 @@ def show_widget_dialog(user_id: str, email: str):
         with st.container(height=180):
             st.code(st.session_state["_widget_script"], language="javascript")
 
-    linked = get_linked_widgets(user_id)
-    if linked:
-        st.markdown("**Your linked devices**")
-        for w in linked:
-            seen = w.get("last_seen") or w["linked_at"]
-            try:
-                seen = seen.astimezone(get_local_now().tzinfo)
-            except Exception:
-                pass
-            c1, c2 = st.columns([3, 1.2])
-            with c1:
-                st.markdown(f"<span class='sched-item-text'>Last updated {seen.strftime('%b %d, %I:%M %p')}</span>", unsafe_allow_html=True)
-            with c2:
-                st.button("Unlink", key=f"unlink_widget_{w['device_id'][:12]}", on_click=on_unlink_widget, args=(user_id, w["device_id"]), use_container_width=True)
+    render_linked_devices(user_id)
+
+
+# -----------------------
+# Phone version: the full-screen page in widget-api/public/companion
+# -----------------------
+def is_on_phone() -> bool:
+    """Whether this visitor is on a phone. Tablets and laptops have room for the full tracker."""
+    try:
+        agent = str(st.context.headers.get("User-Agent") or "")
+    except Exception:
+        return False
+    return "iPhone" in agent or ("Android" in agent and "Mobile" in agent)
+
+
+def get_phone_version_url() -> str:
+    api_url = get_widget_api_url()
+    return f"{api_url}/companion/index.html" if api_url else ""
+
+
+def get_phone_link(user_id: str, fresh: bool = False) -> str:
+    """This student's link to the phone version. Made once per visit, and again before its setup key runs out."""
+    saved = st.session_state.get("_companion_link")
+    if fresh or not saved or get_local_now() - saved["made"] > timedelta(minutes=WIDGET_SETUP_MINUTES - 10):
+        saved = {"url": f"{get_phone_version_url()}#setup={create_setup_key(user_id, 'phone')}", "made": get_local_now()}
+        st.session_state["_companion_link"] = saved
+    return saved["url"]
+
+
+def render_phone_suggestion(user_id: str) -> None:
+    """Tells people on a phone about the version made for it."""
+    if not is_on_phone() or st.session_state.get("_phone_suggestion_hidden"):
+        return
+    try:
+        link = get_phone_link(user_id)
+    except Exception:
+        return  # A problem here should never block someone's assignments
+    st.markdown("<div class='announce-box'><b>You're on a phone.</b>The phone version is easier to use here.</div>", unsafe_allow_html=True)
+    st.link_button("Open Phone Version", link, use_container_width=True)
+    st.button("Stay Here", key="hide_phone_suggestion_btn", on_click=lambda: st.session_state.update(_phone_suggestion_hidden=True), use_container_width=True)
+
+
+@dialog_decorator("Phone Version")
+def show_phone_dialog(user_id: str, email: str):
+    render_feature_stage_header("phone_version", user_id, email)
+    if not get_phone_version_url():
+        st.info("The widget server isn't connected yet. Follow the steps in widget-api/README.md, then come back here.")
+        return
+    st.markdown("Your assignments, calendar, and classes on one simple screen made for phones. It keeps you signed in.")
+    if is_on_phone():
+        st.link_button("Open Phone Version", get_phone_link(user_id), use_container_width=True)
+        st.markdown(
+            "To open it like an app:\n\n"
+            "- **Android:** in Chrome's menu, tap **Add to Home screen**.\n"
+            "- **iPhone:** in Safari, tap **Share**, then **Add to Home Screen**. If the new icon asks for a link, copy the one below and paste it there."
+        )
+    else:
+        st.markdown("Open the tracker on your phone and sign in. It will offer the phone version by itself.")
+    if st.button("Make a Link to Copy", key="make_phone_link_btn", use_container_width=True):
+        st.session_state["_phone_link_to_copy"] = get_phone_link(user_id, fresh=True)
+    if st.session_state.get("_phone_link_to_copy"):
+        st.code(st.session_state["_phone_link_to_copy"], language=None)
+        st.caption(f"Works on one phone, within {WIDGET_SETUP_MINUTES} minutes. It opens your account, so don't share it.")
+    render_linked_devices(user_id)
 
 
 # -----------------------
@@ -4310,6 +4399,9 @@ def main():
     widget_enabled = is_feature_enabled_for_user("home_widget", email) and (bool(get_widget_api_url()) or is_admin_user(email))
     if widget_enabled:
         toolbar_specs.append(("widget", "Widget", "top_widget_btn"))
+    phone_enabled = is_feature_enabled_for_user("phone_version", email) and (bool(get_widget_api_url()) or is_admin_user(email))
+    if phone_enabled:
+        toolbar_specs.append(("phone", "Phone", "top_phone_btn"))
     if prio_scales_enabled:
         prio_lbl = "Priority 🧪" if (is_feature_in_beta("custom_priority_scales") and not is_admin_user(email)) else "Priority"
         toolbar_specs.append(("prio", prio_lbl, "top_prio_btn"))
@@ -4359,6 +4451,8 @@ def main():
         sign_out_user()
         return
 
+    if phone_enabled and get_phone_version_url():
+        render_phone_suggestion(user_id)
     render_announcements(user_id)
 
     # Modal Routing
@@ -4387,6 +4481,9 @@ def main():
     elif clicked_actions.get("widget") and widget_enabled:
         st.session_state.pop("_widget_script", None)
         show_widget_dialog(user_id, email)
+    elif clicked_actions.get("phone") and phone_enabled:
+        st.session_state.pop("_phone_link_to_copy", None)
+        show_phone_dialog(user_id, email)
     elif clicked_actions.get("prio") and prio_scales_enabled:
         show_prio_config_dialog(user_id, email)
     elif clicked_actions.get("theme") and theme_enabled:

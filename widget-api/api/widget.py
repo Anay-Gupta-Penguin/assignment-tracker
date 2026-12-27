@@ -15,6 +15,13 @@ Every request sends the device key as "Authorization: Bearer <key>".
 GET  /api/widget                                    -> {"linked": true, "account": "...", "items": [...], "schedule": [...]}
 POST /api/widget?action=claim   body {"setup": ..}  -> {"ok": true}
 POST /api/widget?action=done    body {"id": ..}     -> {"ok": true}
+
+The phone version (public/companion) links the same way. When it's set to Admin Only in Releases, these only answer the admin:
+
+GET  /api/widget?action=companion                         -> everything the companion shows
+POST /api/widget?action=status  body {"id": .., "status": ..} -> {"ok": true}
+POST /api/widget?action=add     body {"id": .., "title": .., "course": .., "due": .., "type": .., "priority": ..} -> {"ok": true}
+POST /api/widget?action=unlink  body {}                        -> {"ok": true}
 """
 
 from __future__ import annotations
@@ -40,6 +47,10 @@ SETUP_MINUTES = 60  # keep in step with WIDGET_SETUP_MINUTES in streamlit_app.py
 MAX_BODY_BYTES = 4096
 DEVICE_RE = re.compile(r"[a-f0-9]{64}")
 SHEET_CACHE_SECONDS = 300
+ADMIN_EMAILS = {"30guptaa@simsburyschools.net"}  # keep in step with streamlit_app.py
+STATUSES = ("Not Started", "In Progress", "Done")
+TYPES = ("Homework", "Essay", "Presentation", "Test & Quizzes", "Other")
+UUID_RE = re.compile(r"[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}")
 SETUP_RE = re.compile(r"[a-f0-9]{32}")
 
 
@@ -194,6 +205,21 @@ def _done(cur, device: str, assignment_id: str) -> dict:
     user_id = _linked_user(cur, device)
     if not user_id:
         return {"ok": False, "error": "not linked"}
+    return _set_status(cur, user_id, assignment_id, "Done")
+
+
+def _read_notes(raw) -> tuple:
+    """The notes text and the status from before it was finished."""
+    try:
+        parsed = json.loads(str(raw or ""))
+        if isinstance(parsed, dict):
+            return str(parsed.get("text", "")), str(parsed.get("prev_status") or "")
+    except ValueError:
+        pass
+    return str(raw or ""), ""
+
+
+def _set_status(cur, user_id: str, assignment_id: str, status: str) -> dict:
     cur.execute(
         "SELECT status, notes FROM assignments WHERE id = %s AND user_id = %s AND COALESCE(course, '') <> 'CONFIG' FOR UPDATE",
         (assignment_id, user_id),
@@ -201,21 +227,136 @@ def _done(cur, device: str, assignment_id: str) -> dict:
     row = cur.fetchone()
     if not row:
         return {"ok": False, "error": "no such assignment"}
-    if row["status"] == "Done":
+    if row["status"] == status:
         return {"ok": True}
     # Same notes format as the app, so Completed & Recovery can restore the old status
-    notes_text = str(row["notes"] or "")
-    try:
-        parsed = json.loads(notes_text)
-        if isinstance(parsed, dict):
-            notes_text = str(parsed.get("text", ""))
-    except ValueError:
-        pass
+    prev_status = (row["status"] or "Not Started") if status == "Done" else status
     cur.execute(
-        "UPDATE assignments SET status = 'Done', notes = %s WHERE id = %s AND user_id = %s",
-        (json.dumps({"text": notes_text, "prev_status": row["status"] or "Not Started"}), assignment_id, user_id),
+        "UPDATE assignments SET status = %s, notes = %s WHERE id = %s AND user_id = %s",
+        (status, json.dumps({"text": _read_notes(row["notes"])[0], "prev_status": prev_status}), assignment_id, user_id),
     )
     return {"ok": True}
+
+
+def _companion_user(cur, device: str):
+    """(user, None) when the phone version is on for them, or (None, why not)."""
+    user_id = _linked_user(cur, device)
+    if not user_id:
+        return None, "not linked"
+    cur.execute("SELECT id, email FROM users WHERE id = %s", (user_id,))
+    user = cur.fetchone()
+    if not user:
+        return None, "not linked"
+    cur.execute("SELECT status FROM feature_flags WHERE feature_key = 'phone_version'")
+    flag = cur.fetchone()
+    if flag and flag["status"] == "admin_only" and str(user["email"]).strip().lower() not in ADMIN_EMAILS:
+        return None, "turned off"
+    return user, None
+
+
+def _saved_list(raw) -> list:
+    try:
+        parsed = json.loads(raw or "[]")
+    except ValueError:
+        return []
+    return parsed if isinstance(parsed, list) else []
+
+
+def _iso_day(value) -> str:
+    try:
+        return datetime.strptime(str(value or "")[:10], "%Y-%m-%d").date().isoformat()
+    except ValueError:
+        return ""
+
+
+def _companion(cur, device: str) -> dict:
+    user, problem = _companion_user(cur, device)
+    if problem:
+        return {"linked": False, "error": problem}
+    user_id = user["id"]
+    cur.execute(
+        """
+        SELECT id, title, course, due_date, status, priority, atype, eta, notes FROM assignments
+        WHERE user_id = %s AND COALESCE(status, '') <> 'Done' AND COALESCE(course, '') <> 'CONFIG'
+        ORDER BY NULLIF(due_date, '') ASC NULLS LAST LIMIT 300
+        """,
+        (user_id,),
+    )
+    items = [
+        {
+            "id": str(r["id"]), "title": str(r["title"] or "Untitled"), "course": str(r["course"] or "GENERAL").upper(),
+            "due": _iso_day(r["due_date"]), "status": str(r["status"] or "Not Started"), "priority": _priority(r["priority"]),
+            "type": str(r["atype"] or "Homework"), "eta": str(r["eta"] or ""), "notes": _read_notes(r["notes"])[0],
+        }
+        for r in cur.fetchall()
+    ]
+    cur.execute(
+        "SELECT title, notes FROM assignments WHERE user_id = %s AND title IN ('__SYSTEM_EVENTS__', '__SYSTEM_COURSES__')", (user_id,)
+    )
+    saved = {r["title"]: _saved_list(r["notes"]) for r in cur.fetchall()}
+    return {
+        "linked": True,
+        "account": user["email"].split("@")[0],
+        "items": items,
+        "events": sorted(
+            (
+                {**{k: str(ev.get(k) or "") for k in ("title", "start", "end", "notes")}, "date": _iso_day(ev.get("date")), "end_date": _iso_day(ev.get("end_date"))}
+                for ev in saved.get("__SYSTEM_EVENTS__", []) if isinstance(ev, dict) and _iso_day(ev.get("date"))
+            ),
+            key=lambda ev: _start_minutes(ev["start"]),
+        ),
+        "courses": [str(c) for c in saved.get("__SYSTEM_COURSES__", [])],
+        "schedule": [],
+        "schedule_settings": _schedule_settings(cur, user_id),
+    }
+
+
+def _priority(value) -> int:
+    try:
+        return max(1, min(10, int(value)))
+    except (TypeError, ValueError):
+        return {"low": 2, "high": 9}.get(str(value or "").strip().lower(), 5)
+
+
+def _start_minutes(clock: str) -> int:
+    try:
+        return _minutes(clock)
+    except ValueError:
+        return -1  # all day comes first
+
+
+def _add(cur, device: str, body: dict) -> dict:
+    user, problem = _companion_user(cur, device)
+    if problem:
+        return {"ok": False, "error": problem}
+    user_id = user["id"]
+    title, new_id = str(body.get("title") or "").strip()[:200], str(body.get("id") or "")
+    if not title or title.startswith("__SYSTEM") or not UUID_RE.fullmatch(new_id):
+        return {"ok": False, "error": "bad assignment"}
+    course = str(body.get("course") or "").strip().upper()[:60]
+    # The phone picks the id, so sending the same one again after a lost connection can't add it twice
+    cur.execute(
+        """
+        INSERT INTO assignments (id, user_id, title, course, due_date, status, priority, atype, eta, notes, created_at)
+        VALUES (%s, %s, %s, %s, %s, 'Not Started', %s, %s, '', %s, %s) ON CONFLICT (id) DO NOTHING
+        """,
+        (
+            new_id, user_id, title, course if course not in ("", "CONFIG") else "GENERAL", _iso_day(body.get("due")), _priority(body.get("priority")),
+            body.get("type") if body.get("type") in TYPES else "Homework", json.dumps({"text": "", "prev_status": "Not Started"}),
+            datetime.now(ZoneInfo("America/New_York")).isoformat(),
+        ),
+    )
+    return {"ok": True}
+
+
+def _status(cur, device: str, body: dict) -> dict:
+    user, problem = _companion_user(cur, device)
+    if problem:
+        return {"ok": False, "error": problem}
+    user_id = user["id"]
+    if body.get("status") not in STATUSES:
+        return {"ok": False, "error": "bad status"}
+    return _set_status(cur, user_id, str(body.get("id") or ""), body["status"])
 
 
 class handler(BaseHTTPRequestHandler):
@@ -247,12 +388,21 @@ class handler(BaseHTTPRequestHandler):
             conn = _db()
             try:
                 with conn, conn.cursor(cursor_factory=psycopg2.extras.RealDictCursor) as cur:
-                    if method == "GET":
+                    if method == "GET" and action == "companion":
+                        reply = _companion(cur, device)
+                    elif method == "GET":
                         reply = _feed(cur, device)
                     elif action == "claim":
                         reply = _claim(cur, device, str(body.get("setup") or ""))
                     elif action == "done":
                         reply = _done(cur, device, str(body.get("id") or ""))
+                    elif action == "status":
+                        reply = _status(cur, device, body)
+                    elif action == "unlink":
+                        cur.execute("DELETE FROM widget_links WHERE device_id = %s AND linked_at IS NOT NULL", (device,))
+                        reply = {"ok": True}
+                    elif action == "add":
+                        reply = _add(cur, device, body)
                     else:
                         reply = {"ok": False, "error": "unknown action"}
             finally:
