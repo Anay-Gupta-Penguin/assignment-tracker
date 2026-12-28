@@ -27,6 +27,25 @@ There's no window. If the icon is hidden, click the ^ by the clock and drag it o
 - Click a box to type in it. Tab goes to the next box, Enter saves, and Esc stops typing.
 - For a date, type the month and day, like `0104`. For a time, type it like `630p`. Scrolling changes both.
 
+## The Deck
+
+A page of buttons on the phone that control the laptop. In the phone version, open Settings > Switch to Deck. **Tracker** at the bottom goes back.
+
+- Tap a button, or click it with the laptop's mouse. Hold a volume button to keep going.
+- **Mouse** at the bottom turns the laptop's mouse on or off for this page only. The buttons work either way.
+- It needs Moto Mouse on and connected. When it's off, the buttons do nothing.
+
+To change the buttons, right-click the icon by the clock > **Edit deck buttons**, then save. They change on the phone in about a second. Each line is one button:
+
+```
+Discord mute = press Ctrl+Shift+M
+YouTube = open https://youtube.com
+My game = open "C:\Games\game.exe" -windowed
+Lock laptop = lock
+```
+
+The phone only sends the number of the button that was pressed. What each one does stays in `deck-buttons.txt` on the laptop, and the phone can't see or change it. Windows doesn't let key presses reach programs that were opened as administrator.
+
 ## Wi-Fi
 
 - Plug the phone in once with both on the same Wi-Fi. After that, it switches to Wi-Fi by itself a few seconds after the cable comes out.
@@ -36,7 +55,7 @@ There's no window. If the icon is hidden, click the ^ by the clock and drag it o
 
 ## What it can see and save
 
-Mouse movement while it's on and connected, and the keyboard only while you're typing in a box on the phone. It saves its settings, the phone's Wi-Fi address, which router is home, and a short list of connection messages, all in `%LOCALAPPDATA%\MotoMouse`. Nothing goes over the internet.
+Mouse movement while it's on and connected, and the keyboard only while you're typing in a box on the phone. It saves its settings, your deck buttons, the phone's Wi-Fi address, which router is home, and a short list of connection messages, all in `%LOCALAPPDATA%\MotoMouse`. Nothing goes over the internet.
 
 Turn off USB debugging on the phone if you stop using this.
 

@@ -265,6 +265,7 @@ function applyTheme(theme) {
     "accent-soft": "rgba(" + rgb.join(", ") + ", .18)", "accent-line": "rgba(" + rgb.join(", ") + ", .5)",
   };
   for (const [name, value] of Object.entries(values)) root.style.setProperty("--" + name, value);
+  if (data && data.laptop_mouse) store.set("look", { light, values }); // the Deck page uses the same colors
   document.querySelector("meta[name=theme-color]").content = base;
 }
 
@@ -505,6 +506,7 @@ function renderSettings() {
       laptopMouse();
       render();
     }, "Laptop mouse: " + (store.get("mouse", false) ? "On" : "Off")),
+    data.laptop_mouse && setting("deck", () => location.assign("/companion/deck/index.html"), "Switch to Deck"),
     el("a", { class: "btn", href: TRACKER, target: "_blank", rel: "noopener" }, "Full tracker"),
     setting("unlink", unlink, unlinking ? "Tap again to unlink" : "Unlink phone"),
     el("p", {}, "Signed in as " + data.account + ". Unlink if this isn't your phone."),

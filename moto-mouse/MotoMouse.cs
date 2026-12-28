@@ -7,6 +7,9 @@
 //   3. When that pointer leaves the far side of the phone, the real one appears on the other screen.
 //   4. Clicking a box you can type in on the phone sends the keyboard there too, until you click away or leave.
 //
+// It also runs the phone's Deck page: a button there sends its number, and the list of what each one does stays
+// here on the laptop (see "The deck" below). The phone can't add to that list or change it.
+//
 // What it doesn't do: the rest of the time it can't see the keyboard (only its own Ctrl+Alt+M shortcut), and while
 // it's off it can't see the mouse either. It only talks to this laptop and the phone, by cable or home Wi-Fi.
 // It saves its settings, the phone's Wi-Fi address, and which router is home, but nothing you do with it.
@@ -48,6 +51,8 @@ static class MotoMouse
     static RECT first, second;     // the screens before and after the phone: left and right, or top and bottom
     static DateTime lastPong, crossed, cameBack;
     static Link phone;
+    static bool noMouse;           // the page is open, but its own mouse switch is off
+    static bool deckOpen;          // the page that's open is the Deck
     static readonly List<string> outbox = new List<string>();
     static readonly AutoResetEvent mail = new AutoResetEvent(false);
 
@@ -60,6 +65,7 @@ static class MotoMouse
             if (!onlyOne) return 1; // its icon is already there
             try { SetProcessDpiAwarenessContext(new IntPtr(-4)); } catch (EntryPointNotFoundException) { SetProcessDPIAware(); }
             Settings.Load();
+            Deck.Load();
             paused = Settings.Is("off");
 
             TcpListener listener = StartListening();
@@ -100,6 +106,7 @@ static class MotoMouse
         {
             paused = !paused;
             LetGo();
+            if (deckOpen) Send(paused ? "off" : "on");
         }
         PostThreadMessage(mouseThread, Changed, IntPtr.Zero, IntPtr.Zero);
         Settings.Set("off", paused ? "yes" : "");
@@ -143,7 +150,7 @@ static class MotoMouse
     static bool WantsMouse()
     {
         // The end of a press that started on the phone still has to be kept from Windows
-        return problem == null && ((!paused && phone != null) || swallowLeftUp || swallowRightUp || swallowMiddleUp);
+        return problem == null && ((!paused && phone != null && !noMouse) || swallowLeftUp || swallowRightUp || swallowMiddleUp);
     }
 
     static void FollowMouse()
@@ -324,7 +331,7 @@ static class MotoMouse
 
     static bool Crossing(POINT to)
     {
-        if (paused || !Ready()) return false;
+        if (paused || noMouse || !Ready()) return false;
         POINT from;
         RECT a, b;
         if (!GetCursorPos(out from) || !ScreenAt(from, out a) || !ScreenAt(to, out b) || a.Same(b)) return false;
@@ -380,7 +387,7 @@ static class MotoMouse
 
     static bool Ready()
     {
-        return phone != null && width > 0 && height > 0 && (DateTime.UtcNow - lastPong).TotalSeconds < 5;
+        return phone != null && (noMouse || (width > 0 && height > 0)) && (DateTime.UtcNow - lastPong).TotalSeconds < 5;
     }
 
     static bool Down(int key) { return (GetAsyncKeyState(key) & 0x8000) != 0; }
@@ -419,10 +426,11 @@ static class MotoMouse
     // Checks that the phone still answers. If it doesn't, the mouse goes back to Windows
     static void Watch()
     {
-        int turn = 0;
+        int turn = 0, round = 0;
         while (true)
         {
             Thread.Sleep(250);
+            if (++round % 4 == 0 && Deck.Load()) lock (gate) if (deckOpen) SendDeck();
             lock (gate)
             {
                 // It's asked less often while the mouse is on the laptop, so the wait starts at the crossing
@@ -462,6 +470,7 @@ static class MotoMouse
                 old = phone;
                 phone = link;
                 width = height = 0;
+                noMouse = deckOpen = false;
                 outbox.Clear();
                 lastPong = DateTime.UtcNow;
             }
@@ -470,10 +479,18 @@ static class MotoMouse
             while ((text = link.Read()) != null)
             {
                 string[] parts = text.Split(' ');
+                int press = -1;
                 lock (gate)
                 {
                     if (phone != link) return;
                     lastPong = DateTime.UtcNow;
+                    if (parts[0] == "mouse" && parts.Length == 2)
+                    {
+                        noMouse = parts[1] == "0";
+                        if (noMouse) LetGo();
+                    }
+                    if (parts[0] == "deck") { deckOpen = true; SendDeck(); }
+                    if (parts[0] == "run" && parts.Length == 2 && deckOpen && !paused && !int.TryParse(parts[1], out press)) press = -1;
                     if (parts[0] == "type") SetTyping(onPhone && parts.Length == 2 && parts[1] == "1");
                     double w, h;
                     if (parts[0] == "size" && parts.Length == 3 && double.TryParse(parts[1], NumberStyles.Float, CultureInfo.InvariantCulture, out w)
@@ -483,6 +500,7 @@ static class MotoMouse
                         height = h;
                     }
                 }
+                if (press >= 0) Deck.Press(press, link); // not while holding the gate, since the mouse waits for that
             }
         }
         catch (Exception) { } // unplugged or closed, and the page connects again by itself
@@ -490,6 +508,220 @@ static class MotoMouse
         {
             lock (gate) if (link != null && phone == link) { LetGo(); phone = null; outbox.Clear(); }
             client.Close();
+        }
+    }
+
+    // ---------- The deck ----------
+    // Tells the page what buttons there are. It gets their names and pictures, but not what they do
+    static void SendDeck()
+    {
+        List<Deck.Button> buttons = Deck.Buttons;
+        Send("buttons " + buttons.Count);
+        for (int i = 0; i < buttons.Count; i++) Send("button " + i + " " + buttons[i].Icon + " " + Hex(buttons[i].Name));
+        Send(paused ? "off" : "on");
+    }
+
+    // The same way typed letters are sent, so any language and emoji fit
+    static string Hex(string text)
+    {
+        StringBuilder hex = new StringBuilder();
+        foreach (char c in text) hex.Append(((int)c).ToString("x4"));
+        return hex.ToString();
+    }
+
+    static class Deck
+    {
+        public class Button { public string Name, Icon, Open, With = ""; public ushort[] Keys; public bool Lock; }
+
+        const int Most = 24, LongestName = 20; // what fits on a phone, and in one message
+        public static volatile List<Button> Buttons = new List<Button>();
+        public static volatile string Trouble = ""; // the first line that couldn't be understood
+        static DateTime saved = DateTime.MinValue;
+
+        public static string FileName { get { return Path.Combine(Settings.Folder, "deck-buttons.txt"); } }
+
+        const string Starter =
+            "# The buttons on the Moto's Deck. Save this file, and they change on the Moto right away.\r\n" +
+            "#\r\n" +
+            "# One button on each line:   Name = what it does\r\n" +
+            "# They show in this order, up to 24. Lines that start with # are skipped.\r\n" +
+            "#\r\n" +
+            "# press   Presses keys, like   press Ctrl+Shift+M   or   press Win+D\r\n" +
+            "#         It also knows PlayPause, NextSong, LastSong, VolumeUp, VolumeDown, Mute and PrintScreen\r\n" +
+            "# open    Opens a site, program, file or folder, like   open https://youtube.com   or   open notepad\r\n" +
+            "# lock    Locks the laptop\r\n" +
+            "\r\n" +
+            "Play or pause = press PlayPause\r\n" +
+            "Next song = press NextSong\r\n" +
+            "Volume down = press VolumeDown\r\n" +
+            "Volume up = press VolumeUp\r\n" +
+            "Mute = press Mute\r\n" +
+            "Screenshot = press Win+PrintScreen\r\n" +
+            "Lock laptop = lock\r\n" +
+            "Open tracker = open https://assignmentracker.streamlit.app/\r\n";
+
+        // Reads the list if it changed since last time. True if it did
+        public static bool Load()
+        {
+            try
+            {
+                if (!File.Exists(FileName)) File.WriteAllText(FileName, Starter, new UTF8Encoding(true)); // so every Notepad reads it right
+                DateTime time = File.GetLastWriteTimeUtc(FileName);
+                if (time == saved) return false;
+                string[] lines = File.ReadAllLines(FileName);
+                saved = time;
+                List<Button> found = new List<Button>();
+                string trouble = "";
+                for (int i = 0; i < lines.Length; i++)
+                {
+                    string line = lines[i].Trim();
+                    if (line == "" || line[0] == '#') continue;
+                    string wrong = found.Count == Most ? "there's only room for " + Most + " buttons" : null;
+                    Button button = wrong == null ? Understand(line, out wrong) : null;
+                    if (button != null) found.Add(button);
+                    else if (trouble == "") trouble = "Line " + (i + 1) + " of your deck buttons was skipped: " + wrong + ".";
+                }
+                Buttons = found;
+                Trouble = trouble;
+                if (trouble != "") Log(trouble);
+                return true;
+            }
+            catch (IOException) { return false; } // still being saved, so it's read again in a second
+            catch (UnauthorizedAccessException) { return false; }
+        }
+
+        static Button Understand(string line, out string wrong)
+        {
+            wrong = "it should look like   Name = press Ctrl+M";
+            int at = line.IndexOf('=');
+            if (at < 1) return null;
+            Button button = new Button();
+            button.Name = line.Substring(0, at).Trim();
+            if (button.Name.Length > LongestName) button.Name = button.Name.Substring(0, LongestName - 1).TrimEnd() + "\u2026";
+            string action = line.Substring(at + 1).Trim();
+            int space = action.IndexOf(' ');
+            string what = (space < 0 ? action : action.Substring(0, space)).ToLowerInvariant(), rest = space < 0 ? "" : action.Substring(space + 1).Trim();
+            if (button.Name == "") return null;
+            if (what == "lock") { button.Lock = true; button.Icon = "lock"; }
+            else if (what == "press" && rest != "")
+            {
+                List<ushort> keys = new List<ushort>();
+                foreach (string part in rest.Split('+'))
+                {
+                    ushort key = KeyNamed(part.Trim());
+                    if (key == 0) { wrong = "there's no key called \"" + part.Trim() + "\""; return null; }
+                    keys.Add(key);
+                }
+                button.Keys = keys.ToArray();
+                button.Icon = PictureOf(keys[keys.Count - 1]);
+            }
+            else if (what == "open" && rest != "")
+            {
+                // A program in quotes can have more after it: open "C:\Games\game.exe" -windowed
+                int end = rest[0] == '"' ? rest.IndexOf('"', 1) : -1;
+                button.Open = end > 0 ? rest.Substring(1, end - 1) : rest;
+                if (end > 0) button.With = rest.Substring(end + 1).Trim();
+                button.Icon = rest.StartsWith("http://", StringComparison.OrdinalIgnoreCase) || rest.StartsWith("https://", StringComparison.OrdinalIgnoreCase) ? "web" : "app";
+            }
+            else
+            {
+                wrong = "after the = it needs press, open or lock";
+                return null;
+            }
+            return button;
+        }
+
+        static string PictureOf(ushort key)
+        {
+            switch (key)
+            {
+                case 0xB3: return "play";
+                case 0xB0: return "next";
+                case 0xB1: return "last";
+                case 0xAE: return "quieter";
+                case 0xAF: return "louder";
+                case 0xAD: return "mute";
+                case 0x2C: return "picture";
+                default: return "keys";
+            }
+        }
+
+        static readonly Dictionary<string, ushort> names = new Dictionary<string, ushort>(StringComparer.OrdinalIgnoreCase)
+        {
+            { "Ctrl", 0x11 }, { "Control", 0x11 }, { "Shift", 0x10 }, { "Alt", 0x12 }, { "Win", 0x5B }, { "Windows", 0x5B },
+            { "Enter", 0x0D }, { "Esc", 0x1B }, { "Escape", 0x1B }, { "Tab", 0x09 }, { "Space", 0x20 }, { "Backspace", 0x08 }, { "Delete", 0x2E }, { "Insert", 0x2D },
+            { "Home", 0x24 }, { "End", 0x23 }, { "PageUp", 0x21 }, { "PageDown", 0x22 }, { "Left", 0x25 }, { "Up", 0x26 }, { "Right", 0x27 }, { "Down", 0x28 },
+            { "PrintScreen", 0x2C }, { "PlayPause", 0xB3 }, { "NextSong", 0xB0 }, { "LastSong", 0xB1 }, { "VolumeUp", 0xAF }, { "VolumeDown", 0xAE }, { "Mute", 0xAD },
+            { "Plus", 0xBB }, { "Minus", 0xBD }, { "Comma", 0xBC }, { "Period", 0xBE }
+        };
+
+        // Its Windows key number, or 0 if there's no such key
+        static ushort KeyNamed(string name)
+        {
+            ushort key;
+            if (names.TryGetValue(name, out key)) return key;
+            char c = name.Length == 1 ? char.ToUpperInvariant(name[0]) : ' ';
+            if ((c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9')) return c;
+            int f;
+            if (name.Length > 1 && (name[0] == 'F' || name[0] == 'f') && int.TryParse(name.Substring(1), NumberStyles.None, CultureInfo.InvariantCulture, out f) && f >= 1 && f <= 24) return (ushort)(0x6F + f);
+            return 0;
+        }
+
+        // Does what a button says, then tells the page how it went
+        public static void Press(int number, Link from)
+        {
+            List<Button> buttons = Buttons;
+            if (number >= buttons.Count) return;
+            Button button = buttons[number];
+            if (button.Open == null) { Answer(number, from, button.Lock ? LockWorkStation() : PressKeys(button.Keys)); return; }
+            // Opening something can take a while, and the phone is still waiting to be heard
+            StartThread(delegate
+            {
+                bool worked = true;
+                try
+                {
+                    // Windows puts a new window in front only for the program that was used last, and this counts as using it
+                    INPUT[] nothing = new INPUT[1];
+                    SendInput(1, nothing, Marshal.SizeOf(typeof(INPUT)));
+                    ProcessStartInfo start = new ProcessStartInfo(Environment.ExpandEnvironmentVariables(button.Open), button.With);
+                    start.UseShellExecute = true;
+                    using (Process.Start(start)) { }
+                }
+                catch (Exception e)
+                {
+                    worked = false;
+                    Log("The \"" + button.Name + "\" button didn't work: " + e.Message);
+                }
+                Answer(number, from, worked);
+            });
+        }
+
+        static void Answer(int number, Link to, bool worked)
+        {
+            lock (gate) if (phone == to) Send((worked ? "ran " : "failed ") + number);
+        }
+
+        // Down in order, then up in the opposite order, all in one go so nothing else gets in between
+        static bool PressKeys(ushort[] keys)
+        {
+            INPUT[] inputs = new INPUT[keys.Length * 2];
+            for (int i = 0; i < keys.Length; i++)
+            {
+                inputs[i] = KeyInput(keys[i], false);
+                inputs[inputs.Length - 1 - i] = KeyInput(keys[i], true);
+            }
+            return SendInput((uint)inputs.Length, inputs, Marshal.SizeOf(typeof(INPUT))) == inputs.Length;
+        }
+
+        static INPUT KeyInput(ushort key, bool up)
+        {
+            INPUT input = new INPUT();
+            input.type = 1;
+            input.what.key.code = key;
+            input.what.key.scan = (ushort)MapVirtualKey(key, 0); // some games only look at this one
+            bool extended = (key >= 0x21 && key <= 0x2E) || key == 0x5B || (key >= 0xAD && key <= 0xB3);
+            input.what.key.flags = (extended ? 1u : 0u) | (up ? 2u : 0u);
+            return input;
         }
     }
 
@@ -923,6 +1155,7 @@ static class MotoMouse
         static readonly string folder = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "MotoMouse");
         static readonly Dictionary<string, string> values = new Dictionary<string, string>();
         public static double Speed = 1;
+        public static string Folder { get { return folder; } }
         public static string LogFile { get { return Path.Combine(folder, "log.txt"); } }
 
         public static void Load()
@@ -989,7 +1222,7 @@ static class MotoMouse
         static NotifyIcon icon;
         static ToolStripMenuItem status, onOff, wifi, startup, speeds;
         static Icon[] pictures;
-        static string told = "";
+        static string told = "", toldDeck = "";
 
         public static void Run()
         {
@@ -1007,7 +1240,8 @@ static class MotoMouse
             startup = Item("Start with Windows", delegate { SetStartup(!StartsWithWindows()); Show(); });
             ContextMenuStrip menu = new ContextMenuStrip();
             menu.Items.AddRange(new ToolStripItem[] { status, new ToolStripSeparator(), onOff, speeds, wifi, startup, new ToolStripSeparator(),
-                Item("Show details", delegate { try { Process.Start("notepad.exe", "\"" + Settings.LogFile + "\""); } catch (Exception) { } }),
+                Item("Edit deck buttons", delegate { Deck.Load(); Notepad(Deck.FileName); }),
+                Item("Show details", delegate { Notepad(Settings.LogFile); }),
                 Item("Quit", delegate { icon.Visible = false; Application.Exit(); }) });
             menu.Opening += delegate { Show(); };
 
@@ -1028,6 +1262,8 @@ static class MotoMouse
             timer.Start();
             Application.Run();
         }
+
+        static void Notepad(string file) { try { Process.Start("notepad.exe", "\"" + file + "\""); } catch (Exception) { } }
 
         static ToolStripMenuItem Item(string text, EventHandler click)
         {
@@ -1067,6 +1303,9 @@ static class MotoMouse
             bool help = problem != null || text.StartsWith("Can't find adb") || text.StartsWith("Look at the Moto");
             if (help && told != text && icon.Visible) icon.ShowBalloonTip(10000, "Moto Mouse needs you", text, ToolTipIcon.None);
             told = help ? text : "";
+            string trouble = Deck.Trouble;
+            if (trouble != "" && trouble != toldDeck && icon.Visible) icon.ShowBalloonTip(10000, "Check your deck buttons", trouble, ToolTipIcon.None);
+            toldDeck = trouble;
         }
 
         static bool StartsWithWindows()
@@ -1132,10 +1371,17 @@ static class MotoMouse
     }
     [StructLayout(LayoutKind.Sequential)] struct MOUSE { public POINT pt; public uint mouseData, flags, time; public IntPtr extra; }
     [StructLayout(LayoutKind.Sequential)] struct KEY { public uint code, scan, flags, time; public IntPtr extra; }
+    [StructLayout(LayoutKind.Sequential)] struct MOUSEINPUT { public int x, y; public uint data, flags, time; public IntPtr extra; }
+    [StructLayout(LayoutKind.Sequential)] struct KEYINPUT { public ushort code, scan; public uint flags, time; public IntPtr extra; }
+    [StructLayout(LayoutKind.Explicit)] struct ANYINPUT { [FieldOffset(0)] public MOUSEINPUT mouse; [FieldOffset(0)] public KEYINPUT key; }
+    [StructLayout(LayoutKind.Sequential)] struct INPUT { public uint type; public ANYINPUT what; }
     [StructLayout(LayoutKind.Sequential)] struct MSG { public IntPtr hwnd; public uint message; public IntPtr wParam, lParam; public uint time; public POINT pt; }
     [StructLayout(LayoutKind.Sequential)] struct MONITORINFO { public int cbSize; public RECT rcMonitor, rcWork; public uint flags; }
 
     [DllImport("user32.dll", SetLastError = true)] static extern IntPtr SetWindowsHookEx(int kind, HookProc proc, IntPtr module, uint thread);
+    [DllImport("user32.dll", SetLastError = true)] static extern uint SendInput(uint count, INPUT[] inputs, int size);
+    [DllImport("user32.dll")] static extern uint MapVirtualKey(uint code, uint kind);
+    [DllImport("user32.dll")] static extern bool LockWorkStation();
     [DllImport("user32.dll")] static extern bool UnhookWindowsHookEx(IntPtr hook);
     [DllImport("user32.dll")] static extern bool PostThreadMessage(uint thread, uint message, IntPtr w, IntPtr l);
     [DllImport("user32.dll")] static extern short GetKeyState(int key);
