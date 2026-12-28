@@ -12,6 +12,7 @@ const API = "/api/widget";
 const TRACKER = "https://assignmentracker.streamlit.app/";
 const REFRESH_MINUTES = 30; // more often would keep the database awake all day
 const IDLE_MINUTES = 5;
+const LAPTOP = "ws://localhost:47800"; // the Moto Mouse program, over the USB cable (moto-mouse/README.md)
 
 // ---------- Saved on this phone ----------
 const memory = {};
@@ -499,6 +500,11 @@ function renderSettings() {
       keepAwake();
       render();
     }, "Screen on: " + (store.get("awake", false) ? "Yes" : "No")),
+    data.laptop_mouse && setting("mouse", () => {
+      store.set("mouse", !store.get("mouse", false));
+      laptopMouse();
+      render();
+    }, "Laptop mouse: " + (store.get("mouse", false) ? "On" : "Off")),
     el("a", { class: "btn", href: TRACKER, target: "_blank", rel: "noopener" }, "Full tracker"),
     setting("unlink", unlink, unlinking ? "Tap again to unlink" : "Unlink phone"),
     el("p", {}, "Signed in as " + data.account + ". Unlink if this isn't your phone."),
@@ -886,6 +892,226 @@ if (document.fonts) document.fonts.ready.then(render); // the final font can cha
 let lastTouch = Date.now();
 for (const type of ["pointerdown", "keydown", "input"]) document.addEventListener(type, () => (lastTouch = Date.now()), true);
 
+// ---------- Laptop mouse ----------
+// Off unless it's turned on in Settings. The Moto Mouse program says where the pointer is, and this draws it
+// and presses what's under it. Keys only come through while a box that was clicked with it is being typed in.
+// Nothing is sent back but the screen size and whether something is being typed in.
+let laptop = null;
+let pointer = null;
+const wantsMouse = () => Boolean(data && data.laptop_mouse && store.get("mouse", false) && document.visibilityState === "visible");
+
+function laptopMouse() {
+  if (!wantsMouse()) {
+    if (laptop) laptop.close();
+    return;
+  }
+  if (laptop) return;
+  let link;
+  try {
+    link = new WebSocket(LAPTOP);
+  } catch (e) {
+    return;
+  }
+  laptop = link;
+  link.onopen = sendSize;
+  link.onmessage = (e) => laptop === link && laptopSays(String(e.data).split(" "));
+  link.onclose = () => {
+    if (laptop === link) laptop = null;
+    hidePointer();
+  };
+}
+
+function sendSize() {
+  if (laptop && laptop.readyState === 1) laptop.send("size " + innerWidth + " " + innerHeight);
+}
+
+function hidePointer() {
+  stopTyping();
+  if (pointer) pointer.remove();
+  pointer = null;
+}
+
+function laptopSays([what, a, b]) {
+  if (what === "ping") {
+    laptop.send("pong");
+    if (typingIn && !typingIn.isConnected) stopTyping(); // that screen is gone
+  } else if (what === "hide") hidePointer();
+  else if (what === "move") {
+    if (!pointer) {
+      pointer = el("div", { id: "pointer", "aria-hidden": "true" }, el("div", { class: "arrow" }), el("p", { hidden: true }));
+      pointer.at = [0, 0];
+      document.body.append(pointer);
+    }
+    pointer.at = [+a, +b];
+    pointer.style.transform = "translate(" + +a + "px, " + +b + "px)";
+    pointer.lastChild.hidden = true;
+    pointer.classList.toggle("high", +b > innerHeight / 2);
+    lastTouch = Date.now();
+  } else if (!pointer) return;
+  else if (what === "text") type(a.replace(/..../g, (code) => String.fromCharCode(parseInt(code, 16))));
+  else if (what === "press") pressKey(a);
+  else if (what === "down") {
+    pointer.pressedAt = pointer.at;
+    pointer.classList.add("pressed");
+  } else if (what === "up") {
+    const from = pointer.pressedAt;
+    pointer.pressedAt = null;
+    pointer.classList.remove("pressed");
+    if (from && Math.hypot(from[0] - pointer.at[0], from[1] - pointer.at[1]) < 12) pressAt(...pointer.at);
+  } else if (what === "wheel") {
+    const under = document.elementFromPoint(...pointer.at);
+    if (typingIn && under === typingIn && typingIn.type !== "text") step(+a > 0 ? 1 : -1);
+    else if (under && under.closest("#screen")) document.getElementById("screen").scrollTop += +a;
+  }
+}
+
+function pressAt(x, y) {
+  const under = document.elementFromPoint(x, y);
+  let target = under && under.closest("button, a, input, select, label");
+  if (target && target.tagName === "LABEL") target = document.getElementById(target.htmlFor);
+  if (target && target.matches("input, select")) return startTyping(target);
+  stopTyping();
+  if (!target) return;
+  if (target.tagName === "BUTTON") target.click();
+  else hint("Use your finger here"); // Android only opens new windows for a real finger
+}
+
+function hint(words) {
+  const note = pointer.lastChild;
+  note.textContent = words;
+  note.hidden = false;
+  note.style.left = Math.min(22, innerWidth - pointer.at[0] - note.offsetWidth - 4) + "px"; // stays on the screen
+}
+
+// ---------- Laptop keyboard ----------
+let typingIn = null;
+let digits = ""; // the part of a date or time typed so far
+const HOW_TO = { date: "Type it like 0104, or scroll", time: "Type it like 630p, or scroll", "select-one": "Scroll, or type the first letter" };
+
+function startTyping(box) {
+  if (typingIn !== box) stopTyping();
+  typingIn = box;
+  digits = "";
+  box.setAttribute("inputmode", "none"); // the phone's own keyboard isn't needed
+  box.focus({ preventScroll: true });
+  box.scrollIntoView({ block: "nearest" });
+  if (HOW_TO[box.type]) hint(HOW_TO[box.type]);
+  laptop.send("type 1");
+}
+
+function stopTyping() {
+  if (!typingIn) return;
+  const box = typingIn;
+  typingIn = null;
+  box.removeAttribute("inputmode");
+  box.blur();
+  if (laptop && laptop.readyState === 1) laptop.send("type 0");
+}
+
+function changeBox(value) {
+  typingIn.value = value;
+  typingIn.dispatchEvent(new Event("input", { bubbles: true }));
+}
+
+function type(letters) {
+  const box = typingIn;
+  if (!box) return;
+  if (box.type === "text") {
+    const room = box.maxLength < 0 ? letters.length : box.maxLength - box.value.length + (box.selectionEnd - box.selectionStart);
+    box.setRangeText(letters.slice(0, Math.max(0, room)), box.selectionStart, box.selectionEnd, "end");
+    box.dispatchEvent(new Event("input", { bubbles: true }));
+  } else if (box.type === "select-one") {
+    // The next choice that starts with that letter
+    const names = Array.from(box.options, (o) => o.text.toLowerCase());
+    for (let i = 1; i <= names.length; i++) {
+      const at = (box.selectedIndex + i) % names.length;
+      if (names[at].startsWith(letters.toLowerCase())) {
+        changeBox(box.options[at].value);
+        break;
+      }
+    }
+  } else if (/[0-9]/.test(letters)) {
+    digits = digits.length < 4 ? digits + letters : letters;
+    if (box.type === "date" && digits.length === 4) finishDate();
+    else hint(digits + (box.type === "date" ? "…" : ", then a or p"));
+  } else if (box.type === "time" && digits && /^[ap]$/i.test(letters)) finishTime(letters.toLowerCase() === "p");
+}
+
+function finishDate() {
+  // Without a year, it means the one coming up, or a day up to two months ago
+  const [y, m, d] = [new Date().getFullYear(), +digits.slice(0, 2), +digits.slice(2)];
+  digits = "";
+  const close = [y - 1, y, y + 1].map((year) => new Date(year, m - 1, d)).find((at) => at.getMonth() === m - 1 && at.getDate() === d && daysLeft(isoOf(at)) >= -60);
+  if (!close) return hint("That's not a date. " + HOW_TO.date);
+  changeBox(isoOf(close));
+  hint(longDate(isoOf(close)));
+}
+
+function finishTime(evening) {
+  const hour = +digits.slice(0, digits.length < 3 ? 2 : -2);
+  const minute = digits.length < 3 ? 0 : +digits.slice(-2);
+  digits = "";
+  if (hour < 1 || hour > 12 || minute > 59) return hint("That's not a time. " + HOW_TO.time);
+  changeBox(pad((hour % 12) + (evening ? 12 : 0)) + ":" + pad(minute));
+  hint(clock12(typingIn.value));
+}
+
+// One day, 15 minutes, or one choice later (1) or earlier (-1)
+function step(by) {
+  const box = typingIn;
+  digits = "";
+  if (box.type === "select-one") {
+    const next = box.options[box.selectedIndex + by];
+    if (next) changeBox(next.value);
+  } else if (box.type === "date") {
+    const at = asDate(box.value || today());
+    if (box.value) at.setDate(at.getDate() + by);
+    changeBox(isoOf(at));
+  } else if (box.type === "time") {
+    const minutes = box.value ? (+box.value.slice(0, 2) * 60 + +box.value.slice(3) + by * 15 + 1440) % 1440 : 15 * 60;
+    changeBox(pad(Math.floor(minutes / 60)) + ":" + pad(minutes % 60));
+  }
+}
+
+function pressKey(name) {
+  const box = typingIn;
+  if (!box) return;
+  if (name === "Escape") stopTyping();
+  else if (name === "Enter") {
+    const button = box.form.querySelector("[type=submit]");
+    button.click(); // goes through the same checks as pressing it
+    if (!box.isConnected) stopTyping();
+  } else if (name === "Tab" || name === "BackTab") {
+    const boxes = Array.from(box.form.querySelectorAll("input, select"));
+    const next = boxes[boxes.indexOf(box) + (name === "Tab" ? 1 : -1)];
+    if (next) startTyping(next);
+  } else if (box.type !== "text") {
+    if (name === "ArrowUp" || name === "ArrowDown") step((name === "ArrowDown") === (box.type === "select-one") ? 1 : -1);
+    else if ((name === "Backspace" || name === "Delete") && box.type !== "select-one") {
+      if (digits) hint((digits = digits.slice(0, -1)) || HOW_TO[box.type]);
+      else changeBox("");
+    }
+  } else {
+    let [from, to] = [box.selectionStart, box.selectionEnd];
+    if (name === "Backspace" || name === "Delete") {
+      if (from === to) name === "Delete" ? to++ : from--;
+      box.setRangeText("", Math.max(0, from), Math.min(box.value.length, to), "end");
+      box.dispatchEvent(new Event("input", { bubbles: true }));
+    } else if (name === "SelectAll") box.setSelectionRange(0, box.value.length);
+    else {
+      const at = { ArrowLeft: from === to ? from - 1 : from, ArrowRight: from === to ? to + 1 : to, ArrowUp: 0, Home: 0 }[name];
+      const spot = Math.max(0, Math.min(box.value.length, at === undefined ? box.value.length : at));
+      box.setSelectionRange(spot, spot);
+    }
+  }
+}
+
+document.addEventListener("pointerdown", stopTyping, true); // a finger takes over, with the phone's own keyboard
+
+window.addEventListener("resize", sendSize);
+document.addEventListener("visibilitychange", laptopMouse);
+setInterval(laptopMouse, 5000); // finds the laptop again after it was off or unplugged
+
 let shownMinute = "";
 setInterval(() => {
   const now = new Date();
@@ -923,4 +1149,5 @@ async function start() {
 window.addEventListener("hashchange", () => location.hash && start()); // a new link opened while this page is already open
 start();
 keepAwake();
+laptopMouse();
 if ("serviceWorker" in navigator) navigator.serviceWorker.register("/companion/sw.js").catch(() => {});

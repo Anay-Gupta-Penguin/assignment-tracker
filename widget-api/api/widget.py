@@ -329,6 +329,7 @@ def _companion(cur, device: str) -> dict:
         "courses": [str(c) for c in saved.get("__SYSTEM_COURSES__", [])],
         "schedule": [],
         "schedule_settings": _schedule_settings(cur, user_id),
+        "laptop_mouse": str(user["email"]).strip().lower() in ADMIN_EMAILS,  # see moto-mouse/README.md
     }
 
 
