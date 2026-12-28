@@ -29,7 +29,8 @@ button, input, select { font: inherit; color: inherit; }
 
 /* The same switcher as the tracker's tabs */
 #tabs, .kinds { display: grid; gap: 5px; background: var(--card); border: 1.5px solid var(--line); border-radius: 14px; padding: 5px; }
-#tabs { grid-template-columns: repeat(4, 1fr); margin: 6px 12px calc(8px + env(safe-area-inset-bottom)); }
+/* Each tab is as wide as its word plus an equal share of what's left, so five fit on small phones */
+#tabs { grid-auto-flow: column; grid-auto-columns: auto; margin: 6px 12px calc(8px + env(safe-area-inset-bottom)); }
 #tabs button, .kinds button { min-height: 44px; padding: 0; border: 0; border-radius: 10px; background: none; color: var(--soft); font-weight: 700; }
 #tabs button[aria-current], .kinds button[aria-pressed="true"] { background: var(--accent); color: var(--on-accent); }
 
@@ -84,6 +85,11 @@ h2 { font-size: 1.05rem; font-weight: 800; line-height: 1.2; padding-bottom: 5px
 a.btn { display: grid; place-items: center; text-align: center; text-decoration: none; color: inherit; }
 .btn.main { background: var(--accent); border-color: var(--accent); color: var(--on-accent); width: 100%; min-height: 54px; font-size: 1.1rem; }
 .item .btn, .foot .btn { min-height: 34px; }
+.summary { margin: 10px 16px 0; }
+.plan-day { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: baseline; }
+.plan-day small { color: var(--muted); font-size: .88rem; font-weight: 600; }
+.busy { color: var(--muted); font-size: .88rem; font-weight: 600; margin: 0 0 5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.unplaced { margin: 6px 16px 0; }
 .btn.more { display: block; width: calc(100% - 32px); min-height: 36px; margin: 0 16px; }
 .foot { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; align-items: center; gap: 8px; padding: 6px 16px 0; }
 .foot p { color: var(--muted); font-size: .88rem; line-height: 1.2; }
@@ -119,7 +125,7 @@ form .btn.main { margin-top: 18px; }
 @media (orientation: landscape) and (min-width: 560px) {
   body { grid-template: minmax(0, 1fr) / 116px minmax(0, 1fr); }
   #screen { grid-column: 2; grid-row: 1; }
-  #tabs { grid-column: 1; grid-row: 1; grid-template: repeat(4, 1fr) / 1fr; margin: 10px 0 10px 10px; }
+  #tabs { grid-column: 1; grid-row: 1; grid-auto-flow: row; grid-auto-rows: 1fr; grid-template-columns: 1fr; margin: 10px 0 10px 10px; }
   #tabs button { min-height: 0; }
   .split { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); min-height: 100%; }
   .face { display: grid; align-content: center; align-self: start; position: sticky; top: 0; height: 100vh; height: 100dvh; }

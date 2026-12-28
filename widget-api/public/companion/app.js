@@ -59,7 +59,7 @@ let offline = false;
 let addKind = "task"; // what the Add screen adds: "task" or "event"
 let draft = null; // the event being edited, or {date} for a new one
 let settingsOpen = false;
-let dueFrom = 0; // the first assignment on this page of the Due screen
+let pageFrom = 0; // the first row on this page of the Due or Plan screen
 let deleting = null; // event id after the first tap on Delete
 const NOT_LINKED = "This phone isn't linked yet.";
 let unlinking = false; // true after the first tap on Unlink
@@ -68,6 +68,7 @@ let blocked = ""; // why there's nothing to show
 let busy = false;
 let addMessage = null;
 const finished = new Map(); // id -> the task as it was, while Undo is showing
+const finishedSlots = new Set(); // the same for parts of the plan, by key
 
 const pad = (n) => String(n).padStart(2, "0");
 const isoOf = (d) => d.getFullYear() + "-" + pad(d.getMonth() + 1) + "-" + pad(d.getDate());
@@ -104,7 +105,7 @@ async function sync() {
       const saved = await call(next.action, next.body); // stays in the queue if this fails
       if (!saved.ok) console.warn("Not saved:", saved.error);
       // Keep what was just saved on screen until the fresh copy arrives
-      if (saved.ok && data) data = { ...data, items: apply(data.items, [next]), events: applyEvents(data.events, [next]) };
+      if (saved.ok && data) data = { ...data, items: apply(data.items, [next]), events: applyEvents(data.events, [next]), plan: applyPlan(data.plan, [next]) };
       queue.shift();
       store.set("queue", queue);
     }
@@ -151,6 +152,15 @@ function applyEvents(events, changes) {
     if (action === "event") out = out.concat(body);
   }
   return out;
+}
+
+function applyPlan(plan, changes) {
+  if (!plan) return plan;
+  let done = plan.done;
+  for (const { action, body } of changes) {
+    if (action === "slot") done = done.filter((key) => key !== body.key).concat(body.done ? body.key : []);
+  }
+  return { ...plan, done };
 }
 
 function tasks() {
@@ -327,7 +337,7 @@ function eventRow(ev) {
 // Sizes the list to the device: as many rows as it has room for, then rows as tall as the space left allows.
 // Nobody has to scroll, and a button leads to anything that didn't fit
 const SLIM_ROW = 38;
-const TALLEST_ROW = { today: 60, due: 84, calendar: 52 }; // on a phone; taller screens go up from here
+const TALLEST_ROW = { today: 60, due: 84, plan: 60, calendar: 52 }; // on a phone; taller screens go up from here
 const TWO_LINES = 56; // from this height, the course gets its own line
 const MOST_ROWS = 40;
 const moreButton = (onclick) => el("button", { class: "btn more", type: "button", "data-focus": "more", hidden: true, onclick });
@@ -522,6 +532,7 @@ function forget() {
   data = null;
   queue = [];
   finished.clear();
+  finishedSlots.clear();
   tab = "today";
   draft = openId = null;
   settingsOpen = false;
@@ -539,23 +550,91 @@ const GROUPS = [
   ["No due date", (d) => d === null],
 ];
 
-function renderDue() {
-  const list = tasks();
-  if (dueFrom >= list.length) dueFrom = 0;
-  const page = list.slice(dueFrom, dueFrom + MOST_ROWS);
+// The rows that start this page, and the button that turns it
+function pageOf(list) {
+  if (pageFrom >= list.length) pageFrom = 0;
+  const page = list.slice(pageFrom, pageFrom + MOST_ROWS);
   const more = moreButton(() => {
-    const next = dueFrom + +more.dataset.shown;
-    dueFrom = next < list.length ? next : 0;
+    const next = pageFrom + +more.dataset.shown;
+    pageFrom = next < list.length ? next : 0;
     openId = null;
     render();
     document.getElementById("screen").scrollTop = 0;
   });
-  more.dataset.extra = list.length - dueFrom - page.length;
-  if (dueFrom) more.dataset.last = "Back to the start";
+  more.dataset.extra = list.length - pageFrom - page.length;
+  if (pageFrom) more.dataset.last = "Back to the start";
+  return [page, more];
+}
+
+function renderDue() {
+  const list = tasks();
+  const [page, more] = pageOf(list);
   return el("div", {},
     ...GROUPS.map(([name, test]) => group(name, page.filter((t) => test(daysLeft(t.due))).map(taskRow))),
     more,
     !list.length && el("section", {}, el("p", { class: "none" }, "You're all caught up.")));
+}
+
+// ---------- Plan ----------
+// The study plan from the tracker's Planner tab. Busy times and daily limits are set there
+function duration(minutes) {
+  const h = Math.floor(minutes / 60);
+  const m = minutes % 60;
+  return [h && h + (h === 1 ? " hour" : " hours"), (m || !h) && m + " min"].filter(Boolean).join(" ");
+}
+
+function checkSlot(slot, done) {
+  if (done) {
+    finishedSlots.add(slot.key);
+    setTimeout(() => {
+      if (finishedSlots.delete(slot.key)) render();
+    }, 8000);
+  } else finishedSlots.delete(slot.key);
+  change("slot", { key: slot.key, done, time: slot.time });
+}
+
+function slotRow(slot) {
+  if (finishedSlots.has(slot.key)) {
+    return el("div", { class: "item finished", role: "status" }, el("div", { class: "title" }, "Finished " + slot.title), el("button", { class: "btn", type: "button", onclick: () => checkSlot(slot, false) }, "Undo"));
+  }
+  const open = openId === slot.key;
+  return el("div", { class: "item task" + (open ? " opened" : ""), color: courseColor(slot.course) },
+    el("button", { class: "check", type: "button", "aria-label": "Mark " + slot.title + " done for " + longDate(slot.date), onclick: () => checkSlot(slot, true) }),
+    el("button", { class: "open", type: "button", "data-focus": slot.key, "aria-expanded": String(open), onclick: () => {
+      openId = open ? null : slot.key;
+      render();
+    } },
+      el("div", { class: "title" }, slot.title, " ", el("small", {}, slot.course)),
+      open && el("div", { class: "meta" }, duration(slot.minutes) + "\n" + slot.time.replace(" - ", " to "))),
+    el("div", { class: "when" }, slot.time.replace(/ [AP]M/g, "").replace(" - ", " – ")));
+}
+
+function renderPlan() {
+  const plan = applyPlan(data.plan, queue);
+  const alive = new Set(tasks().filter((t) => t.status !== "Done").map((t) => t.id));
+  const days = plan.days.filter((d) => d.date >= today()).map((d) => ({
+    ...d, slots: d.slots.map((s) => ({ ...s, date: d.date })).filter((s) => finishedSlots.has(s.key) || (alive.has(s.task) && !plan.done.includes(s.key))),
+  }));
+  const [page, more] = pageOf([].concat(...days.map((d) => d.slots)));
+  const left = days.length && days[0].date === today() ? days[0].slots.filter((s) => !finishedSlots.has(s.key)) : [];
+  const done = plan.done.filter((key) => key.endsWith(today())).length;
+  const total = left.length + done;
+  const name = (iso) => (daysLeft(iso) === 0 ? "Today" : daysLeft(iso) === 1 ? "Tomorrow" : asDate(iso).toLocaleDateString("en-US", { weekday: "long", month: "short", day: "numeric" }));
+  const minutes = (slots) => slots.reduce((sum, s) => sum + s.minutes, 0);
+  return el("div", {},
+    !pageFrom && el("div", { class: "period summary" },
+      el("div", { class: "class" }, left.length ? left.length + (left.length === 1 ? " thing" : " things") + " to do today" : done ? "Today's plan is done" : alive.size ? "Nothing planned for today" : "You're all caught up"),
+      total > 0 && el("div", { class: "bar", part: (done / total) * 100 + "%" }),
+      total > 0 && el("p", {}, (left.length ? "About " + duration(minutes(left)) + " left. " : "") + done + " of " + total + " done.")),
+    ...days.map((d) => {
+      const slots = page.filter((s) => s.date === d.date);
+      return slots.length ? el("section", {},
+        el("h2", { class: "plan-day" }, el("span", {}, name(d.date)), el("small", {}, duration(minutes(d.slots)))),
+        d.busy.length > 0 && el("p", { class: "busy" }, "Busy: " + d.busy.join(", ")),
+        ...slots.map(slotRow)) : null;
+    }),
+    more,
+    !pageFrom && plan.unplaced.length > 0 && el("p", { class: "busy unplaced" }, "Not enough free time for: " + plan.unplaced.join(", ")));
 }
 
 // ---------- Calendar ----------
@@ -723,13 +802,16 @@ function render() {
   const screen = document.getElementById("screen");
   applyTheme(data && data.theme);
   document.getElementById("tabs").hidden = !data;
+  const planned = Boolean(data && data.plan); // it can be turned off in Releases
+  document.querySelector("[data-tab=plan]").hidden = !planned;
+  if (tab === "plan" && !planned) tab = "today";
   // Don't wipe out something half typed when a refresh finishes
   if (data && tab === "add" && formOpen) return;
   formOpen = Boolean(data) && tab === "add";
   const focus = document.activeElement && document.activeElement.dataset ? document.activeElement.dataset.focus : null;
   const top = screen.scrollTop;
   screen.textContent = "";
-  screen.append(data ? { today: settingsOpen ? renderSettings : renderToday, due: renderDue, calendar: renderCalendar, add: renderAdd }[tab]() : renderSetup());
+  screen.append(data ? { today: settingsOpen ? renderSettings : renderToday, due: renderDue, plan: renderPlan, calendar: renderCalendar, add: renderAdd }[tab]() : renderSetup());
   fit(screen);
   screen.scrollTop = top;
   for (const b of document.querySelectorAll("#tabs button")) {
@@ -745,7 +827,7 @@ function go(to) {
   formOpen = false;
   openId = deleting = null;
   settingsOpen = false;
-  dueFrom = 0;
+  pageFrom = 0;
   render();
   document.getElementById("screen").scrollTop = 0;
 }
@@ -765,7 +847,7 @@ async function checkForUpdate() {
     const latest = files.join("\n");
     // Never while something is being typed, saved, or could still be undone
     if (running === null) running = latest;
-    else if (latest !== running && tab !== "add" && !queue.length && !finished.size) location.reload();
+    else if (latest !== running && tab !== "add" && !queue.length && !finished.size && !finishedSlots.size) location.reload();
   } catch (e) {}
   checking = false;
 }
