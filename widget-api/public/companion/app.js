@@ -506,7 +506,7 @@ function renderSettings() {
       laptopMouse();
       render();
     }, "Laptop mouse: " + (store.get("mouse", false) ? "On" : "Off")),
-    data.laptop_mouse && setting("deck", () => location.assign("/companion/deck/index.html"), "Switch to Deck"),
+    data.laptop_mouse && setting("deck", () => location.assign("/companion/deck/index.html"), "Switch to " + (store.get("deck_name", "") || "Moto Deck")),
     el("a", { class: "btn", href: TRACKER, target: "_blank", rel: "noopener" }, "Full tracker"),
     setting("unlink", unlink, unlinking ? "Tap again to unlink" : "Unlink phone"),
     el("p", {}, "Signed in as " + data.account + ". Unlink if this isn't your phone."),

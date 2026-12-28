@@ -27,24 +27,34 @@ There's no window. If the icon is hidden, click the ^ by the clock and drag it o
 - Click a box to type in it. Tab goes to the next box, Enter saves, and Esc stops typing.
 - For a date, type the month and day, like `0104`. For a time, type it like `630p`. Scrolling changes both.
 
-## The Deck
+## Moto Deck
 
-A page of buttons on the phone that control the laptop. In the phone version, open Settings > Switch to Deck. **Tracker** at the bottom goes back.
+A page of buttons on the phone that control the laptop. In the phone version, open Settings > Switch to Moto Deck. **Tracker** at the bottom goes back.
 
 - Tap a button, or click it with the laptop's mouse. Hold a volume button to keep going.
 - **Mouse** at the bottom turns the laptop's mouse on or off for this page only. The buttons work either way.
 - It needs Moto Mouse on and connected. When it's off, the buttons do nothing.
 
-To change the buttons, right-click the icon by the clock > **Edit deck buttons**, then save. They change on the phone in about a second. Each line is one button:
+To change it, right-click the icon by the clock > **Customize**. You can add, remove, and reorder buttons, pick a color and picture for each one, and rename the deck. It changes on the phone when you save.
+
+The same list is in `%LOCALAPPDATA%\MotoMouse\deck-buttons.txt`, for changing it by hand. Each line is one button, and saving the file changes the phone too:
 
 ```
-Discord mute = press Ctrl+Shift+M
-YouTube = open https://youtube.com
+Discord mute [purple, mic] = press Ctrl+Shift+M
+YouTube [red, video] = open https://youtube.com
 My game = open "C:\Games\game.exe" -windowed
 Lock laptop = lock
 ```
 
 The phone only sends the number of the button that was pressed. What each one does stays in `deck-buttons.txt` on the laptop, and the phone can't see or change it. Windows doesn't let key presses reach programs that were opened as administrator.
+
+## Updates
+
+Moto Mouse looks for a new version when it starts and every 6 hours. When there's one, click its message, or right-click the icon > **Install the update**. There's nothing to unzip. Tick **Install updates by itself** to skip the click.
+
+It downloads this folder's files from the project's `main` branch on GitHub, builds them on the laptop, and checks that the new copy starts before switching. If something goes wrong, it keeps the version you have. The last one stays in the `previous` folder.
+
+When changing `MotoMouse.cs`, raise `Version` at the top by one, or older copies won't notice.
 
 ## Wi-Fi
 
@@ -55,7 +65,7 @@ The phone only sends the number of the button that was pressed. What each one do
 
 ## What it can see and save
 
-Mouse movement while it's on and connected, and the keyboard only while you're typing in a box on the phone. It saves its settings, your deck buttons, the phone's Wi-Fi address, which router is home, and a short list of connection messages, all in `%LOCALAPPDATA%\MotoMouse`. Nothing goes over the internet.
+Mouse movement while it's on and connected, and the keyboard only while you're typing in a box on the phone. It saves its settings, your deck buttons, the phone's Wi-Fi address, which router is home, and a short list of connection messages, all in `%LOCALAPPDATA%\MotoMouse`. The only thing it uses the internet for is looking for updates.
 
 Turn off USB debugging on the phone if you stop using this.
 

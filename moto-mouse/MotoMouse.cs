@@ -13,6 +13,7 @@
 // What it doesn't do: the rest of the time it can't see the keyboard (only its own Ctrl+Alt+M shortcut), and while
 // it's off it can't see the mouse either. It only talks to this laptop and the phone, by cable or home Wi-Fi.
 // It saves its settings, the phone's Wi-Fi address, and which router is home, but nothing you do with it.
+// The one thing it uses the internet for is looking for its own updates (see "Updates" below).
 //
 // It has no window, just an icon by the clock. Start it with "Start Moto Mouse.cmd".
 //
@@ -37,6 +38,8 @@ using Microsoft.Win32;
 
 static class MotoMouse
 {
+    const int Version = 4; // goes up by one with every change, which is how older copies know there's an update
+
     const int Port = 47800; // the companion page looks for this one
     const string Page = "https://assignment-tracker-lovat-two.vercel.app"; // the only site allowed to connect
 
@@ -57,8 +60,11 @@ static class MotoMouse
     static readonly AutoResetEvent mail = new AutoResetEvent(false);
 
     [STAThread]
-    static int Main()
+    static int Main(string[] arguments)
     {
+        string how = arguments.Length > 0 ? arguments[0] : "";
+        if (how == "--check") return 0; // an update making sure this copy can start
+        if (how == "--updated") WaitForOldOne();
         bool onlyOne;
         using (new Mutex(true, "MotoMouse", out onlyOne))
         {
@@ -83,9 +89,20 @@ static class MotoMouse
             StartThread(MouseThread);
             StartThread(Phone.Look);
             StartThread(Phone.Dial);
-            Tray.Run(); // until Quit
+            StartThread(Updates.Look);
+            Tray.Run(how == "--updated"); // until Quit
             Phone.Stop();
             return 0;
+        }
+    }
+
+    static void WaitForOldOne()
+    {
+        for (int i = 0; i < 100; i++)
+        {
+            bool alone;
+            using (new Mutex(false, "MotoMouse", out alone)) if (alone) return;
+            Thread.Sleep(200);
         }
     }
 
@@ -516,8 +533,9 @@ static class MotoMouse
     static void SendDeck()
     {
         List<Deck.Button> buttons = Deck.Buttons;
+        Send("name " + Hex(Deck.Title));
         Send("buttons " + buttons.Count);
-        for (int i = 0; i < buttons.Count; i++) Send("button " + i + " " + buttons[i].Icon + " " + Hex(buttons[i].Name));
+        for (int i = 0; i < buttons.Count; i++) Send("button " + i + " " + buttons[i].Icon + " " + Hex(buttons[i].Name) + " " + buttons[i].Color);
         Send(paused ? "off" : "on");
     }
 
@@ -531,17 +549,32 @@ static class MotoMouse
 
     static class Deck
     {
-        public class Button { public string Name, Icon, Open, With = ""; public ushort[] Keys; public bool Lock; }
+        public class Button
+        {
+            public string Name, Action;                // what the list says
+            public string Picture = "", Color = "";    // chosen ones, or "" to match what it does and the theme
+            public string Icon, Open, With = "";       // what that comes down to
+            public ushort[] Keys;
+            public bool Lock;
+        }
 
-        const int Most = 24, LongestName = 20; // what fits on a phone, and in one message
+        public const int Most = 24, LongestName = 20; // what fits on a phone, and in one message
+        public static readonly string[] Pictures = { "play", "next", "last", "quieter", "louder", "mute", "picture", "lock", "web", "app", "keys", "game", "music", "chat", "mic", "video", "folder", "star", "home", "book", "bolt" };
+        public static readonly string[] Colors = { "red", "orange", "yellow", "green", "blue", "purple", "pink" };
         public static volatile List<Button> Buttons = new List<Button>();
         public static volatile string Trouble = ""; // the first line that couldn't be understood
         static DateTime saved = DateTime.MinValue;
+        static readonly object loading = new object();
+        static List<string> skipped = new List<string>(); // lines with mistakes, kept so saving doesn't lose them
+
+        // What the deck is called, here and on the phone
+        public static string Title { get { string title = Settings.Get("deckname"); return title == "" ? "Moto Deck" : title; } }
 
         public static string FileName { get { return Path.Combine(Settings.Folder, "deck-buttons.txt"); } }
 
-        const string Starter =
-            "# The buttons on the Moto's Deck. Save this file, and they change on the Moto right away.\r\n" +
+        const string Top =
+            "# The buttons on the Moto. The easy way to change them: right-click the Moto Mouse icon > Customize.\r\n" +
+            "# You can also change them here. Save this file, and they change on the Moto right away.\r\n" +
             "#\r\n" +
             "# One button on each line:   Name = what it does\r\n" +
             "# They show in this order, up to 24. Lines that start with # are skipped.\r\n" +
@@ -550,7 +583,11 @@ static class MotoMouse
             "#         It also knows PlayPause, NextSong, LastSong, VolumeUp, VolumeDown, Mute and PrintScreen\r\n" +
             "# open    Opens a site, program, file or folder, like   open https://youtube.com   or   open notepad\r\n" +
             "# lock    Locks the laptop\r\n" +
-            "\r\n" +
+            "#\r\n" +
+            "# A color or picture can go after the name, like   YouTube [red, video] = open https://youtube.com\r\n" +
+            "\r\n";
+
+        const string Starter = Top +
             "Play or pause = press PlayPause\r\n" +
             "Next song = press NextSong\r\n" +
             "Volume down = press VolumeDown\r\n" +
@@ -560,8 +597,34 @@ static class MotoMouse
             "Lock laptop = lock\r\n" +
             "Open tracker = open https://assignmentracker.streamlit.app/\r\n";
 
+        // Writes the list from the Customize window. The one before it is kept beside it
+        public static void Save(List<Button> buttons, string title)
+        {
+            lock (loading)
+            {
+                StringBuilder text = new StringBuilder(Top);
+                foreach (Button button in buttons)
+                {
+                    string look = button.Color + (button.Color != "" && button.Picture != "" ? ", " : "") + button.Picture;
+                    text.Append(button.Name + (look == "" ? "" : " [" + look + "]") + " = " + button.Action + "\r\n");
+                }
+                foreach (string line in skipped) text.Append("# This one had a mistake: " + line + "\r\n");
+                if (File.Exists(FileName)) File.Copy(FileName, Path.Combine(Settings.Folder, "deck-buttons-before.txt"), true);
+                File.WriteAllText(FileName, text.ToString(), new UTF8Encoding(true));
+                Settings.Set("deckname", title);
+                saved = DateTime.MinValue;
+            }
+            Load();
+            lock (gate) if (deckOpen) SendDeck();
+        }
+
         // Reads the list if it changed since last time. True if it did
         public static bool Load()
+        {
+            lock (loading) return Read();
+        }
+
+        static bool Read()
         {
             try
             {
@@ -571,6 +634,7 @@ static class MotoMouse
                 string[] lines = File.ReadAllLines(FileName);
                 saved = time;
                 List<Button> found = new List<Button>();
+                skipped = new List<string>();
                 string trouble = "";
                 for (int i = 0; i < lines.Length; i++)
                 {
@@ -578,8 +642,9 @@ static class MotoMouse
                     if (line == "" || line[0] == '#') continue;
                     string wrong = found.Count == Most ? "there's only room for " + Most + " buttons" : null;
                     Button button = wrong == null ? Understand(line, out wrong) : null;
-                    if (button != null) found.Add(button);
-                    else if (trouble == "") trouble = "Line " + (i + 1) + " of your deck buttons was skipped: " + wrong + ".";
+                    if (button != null) { found.Add(button); continue; }
+                    skipped.Add(line);
+                    if (trouble == "") trouble = "Line " + (i + 1) + " of your deck buttons was skipped: " + wrong + ".";
                 }
                 Buttons = found;
                 Trouble = trouble;
@@ -590,15 +655,29 @@ static class MotoMouse
             catch (UnauthorizedAccessException) { return false; }
         }
 
-        static Button Understand(string line, out string wrong)
+        // One line of the list, or null and what's wrong with it
+        public static Button Understand(string line, out string wrong)
         {
             wrong = "it should look like   Name = press Ctrl+M";
             int at = line.IndexOf('=');
             if (at < 1) return null;
             Button button = new Button();
             button.Name = line.Substring(0, at).Trim();
+            int bracket = button.Name.EndsWith("]") ? button.Name.LastIndexOf('[') : -1;
+            if (bracket >= 0)
+            {
+                foreach (string part in button.Name.Substring(bracket + 1, button.Name.Length - bracket - 2).Split(','))
+                {
+                    string word = part.Trim().ToLowerInvariant();
+                    if (word == "") continue;
+                    if (Array.IndexOf(Colors, word) >= 0) button.Color = word;
+                    else if (Array.IndexOf(Pictures, word) >= 0) button.Picture = word;
+                    else { wrong = "there's no color or picture called \"" + word + "\""; return null; }
+                }
+                button.Name = button.Name.Substring(0, bracket).Trim();
+            }
             if (button.Name.Length > LongestName) button.Name = button.Name.Substring(0, LongestName - 1).TrimEnd() + "\u2026";
-            string action = line.Substring(at + 1).Trim();
+            string action = button.Action = line.Substring(at + 1).Trim();
             int space = action.IndexOf(' ');
             string what = (space < 0 ? action : action.Substring(0, space)).ToLowerInvariant(), rest = space < 0 ? "" : action.Substring(space + 1).Trim();
             if (button.Name == "") return null;
@@ -628,6 +707,8 @@ static class MotoMouse
                 wrong = "after the = it needs press, open or lock";
                 return null;
             }
+            if (button.Picture != "") button.Icon = button.Picture;
+            wrong = "";
             return button;
         }
 
@@ -652,8 +733,18 @@ static class MotoMouse
             { "Enter", 0x0D }, { "Esc", 0x1B }, { "Escape", 0x1B }, { "Tab", 0x09 }, { "Space", 0x20 }, { "Backspace", 0x08 }, { "Delete", 0x2E }, { "Insert", 0x2D },
             { "Home", 0x24 }, { "End", 0x23 }, { "PageUp", 0x21 }, { "PageDown", 0x22 }, { "Left", 0x25 }, { "Up", 0x26 }, { "Right", 0x27 }, { "Down", 0x28 },
             { "PrintScreen", 0x2C }, { "PlayPause", 0xB3 }, { "NextSong", 0xB0 }, { "LastSong", 0xB1 }, { "VolumeUp", 0xAF }, { "VolumeDown", 0xAE }, { "Mute", 0xAD },
-            { "Plus", 0xBB }, { "Minus", 0xBD }, { "Comma", 0xBC }, { "Period", 0xBE }
+            { "Plus", 0xBB }, { "Minus", 0xBD }, { "Comma", 0xBC }, { "Period", 0xBE }, { "Semicolon", 0xBA }, { "Slash", 0xBF }, { "Backtick", 0xC0 },
+            { "LeftBracket", 0xDB }, { "Backslash", 0xDC }, { "RightBracket", 0xDD }, { "Quote", 0xDE }
         };
+
+        // The other way around: what a key is called, or "" for one that can't be used
+        public static string NameOf(int key)
+        {
+            if ((key >= 'A' && key <= 'Z') || (key >= '0' && key <= '9')) return ((char)key).ToString();
+            if (key >= 0x70 && key <= 0x87) return "F" + (key - 0x6F);
+            foreach (KeyValuePair<string, ushort> pair in names) if (pair.Value == key) return pair.Key;
+            return "";
+        }
 
         // Its Windows key number, or 0 if there's no such key
         static ushort KeyNamed(string name)
@@ -722,6 +813,534 @@ static class MotoMouse
             bool extended = (key >= 0x21 && key <= 0x2E) || key == 0x5B || (key >= 0xAD && key <= 0xB3);
             input.what.key.flags = (extended ? 1u : 0u) | (up ? 2u : 0u);
             return input;
+        }
+    }
+
+    // ---------- Updates ----------
+    // Looks at the project on GitHub for a newer copy of this program. Installing one downloads its files, builds them
+    // with Windows' own compiler, makes sure the result starts, and only then swaps them in. The old copy stays in
+    // the "previous" folder, and if anything goes wrong on the way, this one just keeps running.
+    static class Updates
+    {
+        const string Newest = "https://api.github.com/repos/Anay-Gupta-Penguin/assignment-tracker/commits/main";
+        const string Files = "https://raw.githubusercontent.com/Anay-Gupta-Penguin/assignment-tracker/";
+        static readonly string[] names = { "MotoMouse.cs", "PhoneRelay.java", "phone-relay.jar", "README.md", "Start Moto Mouse.cmd" };
+
+        public static volatile bool Found, Working, Restart; // there's one, it's busy, and it's time to hand over to the new copy
+        public static volatile string News = "";             // something to say once
+        static volatile bool asked, install;
+        static string commit = "";
+        static readonly AutoResetEvent wake = new AutoResetEvent(false);
+
+        public static void Check() { asked = true; wake.Set(); }
+        public static void Install() { install = true; wake.Set(); }
+
+        public static void Look()
+        {
+            wake.WaitOne(20000); // lets everything else start first
+            while (!Restart)
+            {
+                Working = true;
+                bool byHand = asked || install;
+                asked = false;
+                try
+                {
+                    try { ServicePointManager.SecurityProtocol |= (SecurityProtocolType)3072; } catch (NotSupportedException) { } // TLS 1.2, which GitHub needs
+                    if (!install || commit == "") FindNewest();
+                    bool busy;
+                    lock (gate) busy = onPhone;
+                    if (Found && install && Editor.IsOpen)
+                    {
+                        install = false;
+                        News = "Close the Customize window first, then install the update.";
+                    }
+                    if (Found && (install || (Settings.Is("autoupdate") && !busy && !Editor.IsOpen))) Swap();
+                    else if (!Found && byHand) News = "You have the newest version.";
+                }
+                catch (Exception e)
+                {
+                    Log("Update: " + e.Message);
+                    if (byHand) News = Found ? "The update didn't work, so nothing changed. Right-click the icon > Show details." : "Couldn't look for updates. Check the internet.";
+                }
+                install = false;
+                Working = false;
+                if (!Restart) wake.WaitOne(6 * 60 * 60 * 1000);
+            }
+        }
+
+        static void FindNewest()
+        {
+            string latest = Encoding.ASCII.GetString(Download(Newest)).Trim();
+            if (latest.Length != 40) throw new Exception("GitHub's answer didn't make sense");
+            Found = VersionIn(Encoding.UTF8.GetString(Download(Files + latest + "/moto-mouse/MotoMouse.cs"))) > Version;
+            commit = latest; // so every file comes from the same moment
+        }
+
+        static int VersionIn(string code)
+        {
+            const string Mark = "const int Version = ";
+            int at = code.IndexOf(Mark), number;
+            if (at < 0) return 0;
+            at += Mark.Length;
+            int end = code.IndexOf(';', at);
+            return end > at && int.TryParse(code.Substring(at, end - at), NumberStyles.None, CultureInfo.InvariantCulture, out number) ? number : 0;
+        }
+
+        static byte[] Download(string address)
+        {
+            using (WebClient web = new WebClient())
+            {
+                web.Headers["User-Agent"] = "MotoMouse";
+                web.Headers["Accept"] = "application/vnd.github.sha, */*"; // the first part asks for just the commit's name
+                return web.DownloadData(address);
+            }
+        }
+
+        static void Swap()
+        {
+            string here = AppDomain.CurrentDomain.BaseDirectory, fresh = Path.Combine(here, "update"), old = Path.Combine(here, "previous");
+            if (Directory.Exists(fresh)) Directory.Delete(fresh, true);
+            Directory.CreateDirectory(fresh);
+            foreach (string name in names) File.WriteAllBytes(Path.Combine(fresh, name), Download(Files + commit + "/moto-mouse/" + Uri.EscapeDataString(name)));
+
+            string windows = Environment.GetFolderPath(Environment.SpecialFolder.Windows), compiler = Path.Combine(windows, @"Microsoft.NET\Framework64\v4.0.30319\csc.exe");
+            if (!File.Exists(compiler)) compiler = Path.Combine(windows, @"Microsoft.NET\Framework\v4.0.30319\csc.exe");
+            string exe = Path.Combine(fresh, "MotoMouse.exe");
+            string said = Finish(compiler, "/nologo /optimize /target:winexe /r:System.Windows.Forms.dll /r:System.Drawing.dll /out:\"" + exe + "\" \"" + Path.Combine(fresh, "MotoMouse.cs") + "\"", 60000);
+            if (!File.Exists(exe)) throw new Exception("it couldn't be built. " + said);
+            Finish(exe, "--check", 20000);
+
+            if (Directory.Exists(old)) Directory.Delete(old, true);
+            Directory.CreateDirectory(old);
+            string mine = Application.ExecutablePath;
+            List<string[]> moved = new List<string[]>(); // each {from, to}, to put back if something fails
+            try
+            {
+                foreach (string name in names) Move(Path.Combine(here, name), Path.Combine(old, name), moved);
+                Move(mine, Path.Combine(old, "MotoMouse.exe"), moved); // Windows lets a running program be moved, just not replaced
+                foreach (string name in names) Move(Path.Combine(fresh, name), Path.Combine(here, name), moved);
+                Move(exe, mine, moved);
+                ProcessStartInfo start = new ProcessStartInfo(mine, "--updated");
+                start.UseShellExecute = true;
+                using (Process next = Process.Start(start))
+                    if (next == null || next.WaitForExit(2000)) throw new Exception("the new copy didn't stay open"); // it should be waiting for this one to finish
+            }
+            catch (Exception)
+            {
+                for (int i = moved.Count - 1; i >= 0; i--) File.Move(moved[i][1], moved[i][0]);
+                throw;
+            }
+            try { Directory.Delete(fresh, true); } catch (Exception) { }
+            Restart = true;
+        }
+
+        static void Move(string from, string to, List<string[]> moved)
+        {
+            if (!File.Exists(from)) return;
+            File.Move(from, to);
+            moved.Add(new[] { from, to });
+        }
+
+        // Runs something to its end and gives back what it said. It has to end well
+        static string Finish(string file, string arguments, int wait)
+        {
+            using (Process process = new Process())
+            {
+                StringBuilder text = new StringBuilder();
+                process.StartInfo = new ProcessStartInfo(file, arguments);
+                process.StartInfo.UseShellExecute = false;
+                process.StartInfo.CreateNoWindow = true;
+                process.StartInfo.RedirectStandardOutput = true;
+                process.OutputDataReceived += delegate(object sender, DataReceivedEventArgs e) { if (e.Data != null) lock (text) text.Append(e.Data).Append(' '); };
+                process.Start();
+                process.BeginOutputReadLine();
+                if (!process.WaitForExit(wait)) { process.Kill(); throw new Exception(Path.GetFileName(file) + " took too long"); }
+                process.WaitForExit(); // the rest of what it said
+                if (process.ExitCode != 0) throw new Exception(Path.GetFileName(file) + " stopped with " + process.ExitCode + ". " + text);
+                return text.ToString();
+            }
+        }
+    }
+
+    // ---------- The Customize window ----------
+    class Editor : Form
+    {
+        static Editor open;
+
+        class Choice
+        {
+            public string Text, Action, Hint; // an Action that ends with a space needs more after it
+            public Choice(string text, string action, string hint) { Text = text; Action = action; Hint = hint; }
+            public override string ToString() { return Text; }
+        }
+
+        static readonly Choice[] choices =
+        {
+            new Choice("Open a website", "open ", "Its address, like youtube.com"),
+            new Choice("Open a program, file or folder", "open ", "Pick it with Browse, or type its name, like notepad"),
+            new Choice("Press keys", "press ", "Click the box, then press the keys together"),
+            new Choice("Play or pause", "press PlayPause", ""),
+            new Choice("Next song", "press NextSong", ""),
+            new Choice("Last song", "press LastSong", ""),
+            new Choice("Volume up", "press VolumeUp", ""),
+            new Choice("Volume down", "press VolumeDown", ""),
+            new Choice("Mute the laptop", "press Mute", ""),
+            new Choice("Take a screenshot", "press Win+PrintScreen", ""),
+            new Choice("Lock the laptop", "lock", "")
+        };
+        const int Website = 0, Program = 1, Shortcut = 2;
+
+        // One button while it's being changed. What's typed for it is only checked when saving
+        class Row
+        {
+            public string Name = "", Picture = "", Color = "", Detail = "";
+            public int What;
+            public override string ToString() { return Name.Trim() == "" ? "(no name)" : Name; }
+        }
+
+        readonly TextBox title = new TextBox(), name = new TextBox();
+        readonly KeyBox detail = new KeyBox();
+        readonly ListBox list = new ListBox();
+        readonly ComboBox what = Drop(), picture = Drop(), color = Drop();
+        readonly CheckBox windowsKey = new CheckBox();
+        readonly Button add, remove, up, down, browse, save;
+        readonly Label hint = Words(""), note = Words("");
+        readonly TableLayoutPanel form;
+        bool filling, changed;
+
+        public static void Open()
+        {
+            if (open == null) { open = new Editor(); open.Show(); }
+            if (open.WindowState == FormWindowState.Minimized) open.WindowState = FormWindowState.Normal;
+            open.Activate();
+        }
+
+        Editor()
+        {
+            Text = "Customize " + Deck.Title;
+            Font = SystemFonts.MessageBoxFont;
+            AutoScaleDimensions = new SizeF(96, 96);
+            AutoScaleMode = AutoScaleMode.Dpi;
+            FormBorderStyle = FormBorderStyle.FixedDialog;
+            MaximizeBox = false;
+            StartPosition = FormStartPosition.CenterScreen;
+            ClientSize = new Size(640, 430);
+            Padding = new Padding(12);
+
+            add = Press("Add", delegate { AddRow(); });
+            remove = Press("Remove", delegate { RemoveRow(); });
+            up = Press("Move up", delegate { MoveRow(-1); });
+            down = Press("Move down", delegate { MoveRow(1); });
+            browse = Press("Browse\u2026", delegate { Browse(); });
+            save = Press("Save", delegate { SaveAll(); });
+
+            title.Text = Deck.Title;
+            title.MaxLength = name.MaxLength = Deck.LongestName;
+            title.Dock = name.Dock = detail.Dock = what.Dock = picture.Dock = color.Dock = list.Dock = DockStyle.Fill;
+            list.IntegralHeight = false;
+            windowsKey.Text = "With the Windows key";
+            windowsKey.AutoSize = true;
+            what.Items.AddRange(choices);
+            picture.Items.Add("Match what it does");
+            foreach (string each in Deck.Pictures) picture.Items.Add(Friendly(each));
+            color.Items.Add("Match the theme");
+            foreach (string each in Deck.Colors) color.Items.Add(Friendly(each));
+
+            TableLayoutPanel top = Grid(2);
+            top.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+            top.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+            top.Dock = DockStyle.Top;
+            top.AutoSize = true;
+            top.Controls.Add(Words("Deck name"), 0, 0);
+            top.Controls.Add(title, 1, 0);
+
+            TableLayoutPanel left = Grid(2);
+            left.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50));
+            left.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50));
+            left.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
+            left.Dock = DockStyle.Left;
+            left.Width = 230;
+            left.Controls.Add(list, 0, 0);
+            left.SetColumnSpan(list, 2);
+            left.Controls.Add(add, 0, 1);
+            left.Controls.Add(remove, 1, 1);
+            left.Controls.Add(up, 0, 2);
+            left.Controls.Add(down, 1, 2);
+            foreach (Button each in new[] { add, remove, up, down }) each.Dock = DockStyle.Fill;
+
+            form = Grid(1);
+            form.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+            form.Dock = DockStyle.Fill;
+            form.Padding = new Padding(12, 0, 0, 0);
+            int row = 0;
+            foreach (Control each in new Control[] { Words("Name"), name, Words("What it does"), what, hint, detail, windowsKey, browse, Words("Color"), color, Words("Picture"), picture }) form.Controls.Add(each, 0, row++);
+
+            FlowLayoutPanel bottom = new FlowLayoutPanel();
+            bottom.Dock = DockStyle.Bottom;
+            bottom.FlowDirection = FlowDirection.RightToLeft;
+            bottom.AutoSize = true;
+            note.Padding = new Padding(0, 4, 8, 0);
+            bottom.Controls.Add(Press("Close", delegate { Close(); }));
+            bottom.Controls.Add(save);
+            bottom.Controls.Add(note);
+
+            Controls.Add(form); // the last one added gets its place first
+            Controls.Add(left);
+            Controls.Add(top);
+            Controls.Add(bottom);
+
+            foreach (Deck.Button each in Deck.Buttons) list.Items.Add(RowFor(each));
+            list.SelectedIndexChanged += delegate { if (!filling) Fill(); };
+            title.TextChanged += delegate { Touch(); };
+            name.TextChanged += delegate { Keep(); };
+            detail.TextChanged += delegate { Keep(); };
+            what.SelectedIndexChanged += delegate
+            {
+                if (filling) return;
+                filling = true;
+                detail.Text = "";
+                windowsKey.Checked = false;
+                filling = false;
+                Keep();
+                Fill();
+            };
+            picture.SelectedIndexChanged += delegate { Keep(); };
+            color.SelectedIndexChanged += delegate { Keep(); };
+            windowsKey.CheckedChanged += delegate { Keep(); };
+            if (list.Items.Count > 0) list.SelectedIndex = 0;
+            Fill();
+        }
+
+        static ComboBox Drop()
+        {
+            ComboBox box = new ComboBox();
+            box.DropDownStyle = ComboBoxStyle.DropDownList;
+            box.MaxDropDownItems = 24;
+            return box;
+        }
+
+        static Label Words(string text)
+        {
+            Label label = new Label();
+            label.Text = text;
+            label.AutoSize = true;
+            label.UseMnemonic = false;
+            label.Margin = new Padding(3, 7, 3, 1);
+            return label;
+        }
+
+        static Button Press(string text, EventHandler click)
+        {
+            Button button = new Button();
+            button.Text = text;
+            button.AutoSize = true;
+            button.Click += click;
+            return button;
+        }
+
+        static TableLayoutPanel Grid(int columns)
+        {
+            TableLayoutPanel grid = new TableLayoutPanel();
+            grid.ColumnCount = columns;
+            return grid;
+        }
+
+        static string Friendly(string word)
+        {
+            if (word == "last") return "Last song";
+            if (word == "next") return "Next song";
+            if (word == "picture") return "Screenshot";
+            if (word == "web") return "Globe";
+            if (word == "app") return "Window";
+            if (word == "keys") return "Keyboard";
+            if (word == "mic") return "Microphone";
+            if (word == "bolt") return "Lightning";
+            return char.ToUpperInvariant(word[0]) + word.Substring(1);
+        }
+
+        // ---------- Between the list and the boxes ----------
+        static Row RowFor(Deck.Button button)
+        {
+            Row row = new Row();
+            row.Name = button.Name;
+            row.Picture = button.Picture;
+            row.Color = button.Color;
+            row.What = Array.FindIndex(choices, delegate(Choice c) { return !c.Action.EndsWith(" ") && string.Equals(c.Action, button.Action, StringComparison.OrdinalIgnoreCase); });
+            if (row.What >= 0) return row;
+            row.What = button.Open == null ? Shortcut : IsSite(button.Open) ? Website : Program;
+            int space = button.Action.IndexOf(' ');
+            row.Detail = space < 0 ? "" : button.Action.Substring(space + 1).Trim();
+            return row;
+        }
+
+        static bool IsSite(string address) { return address.StartsWith("http://", StringComparison.OrdinalIgnoreCase) || address.StartsWith("https://", StringComparison.OrdinalIgnoreCase); }
+
+        void Fill()
+        {
+            Row row = list.SelectedItem as Row;
+            filling = true;
+            form.Enabled = remove.Enabled = row != null;
+            up.Enabled = list.SelectedIndex > 0;
+            down.Enabled = row != null && list.SelectedIndex < list.Items.Count - 1;
+            add.Enabled = list.Items.Count < Deck.Most;
+            Row shown = row ?? new Row();
+            name.Text = shown.Name;
+            what.SelectedIndex = shown.What;
+            bool keys = shown.What == Shortcut, more = choices[shown.What].Action.EndsWith(" ");
+            detail.Catching = keys;
+            windowsKey.Checked = keys && shown.Detail.StartsWith("Win+", StringComparison.OrdinalIgnoreCase);
+            detail.Text = windowsKey.Checked ? shown.Detail.Substring(4) : shown.Detail;
+            hint.Text = choices[shown.What].Hint;
+            hint.Visible = detail.Visible = more;
+            windowsKey.Visible = keys;
+            browse.Visible = shown.What == Program;
+            picture.SelectedIndex = Array.IndexOf(Deck.Pictures, shown.Picture) + 1;
+            color.SelectedIndex = Array.IndexOf(Deck.Colors, shown.Color) + 1;
+            filling = false;
+        }
+
+        void Keep()
+        {
+            Row row = list.SelectedItem as Row;
+            if (filling || row == null) return;
+            bool renamed = row.Name != name.Text;
+            row.Name = name.Text;
+            row.What = what.SelectedIndex;
+            row.Detail = (windowsKey.Checked ? "Win+" : "") + detail.Text;
+            row.Picture = picture.SelectedIndex > 0 ? Deck.Pictures[picture.SelectedIndex - 1] : "";
+            row.Color = color.SelectedIndex > 0 ? Deck.Colors[color.SelectedIndex - 1] : "";
+            if (renamed)
+            {
+                filling = true;
+                list.Items[list.SelectedIndex] = row; // shows the new name
+                filling = false;
+            }
+            Touch();
+        }
+
+        void Touch() { changed = true; note.Text = ""; }
+
+        void AddRow()
+        {
+            Row row = new Row();
+            row.Name = "New button";
+            list.Items.Add(row);
+            list.SelectedIndex = list.Items.Count - 1;
+            Touch();
+            name.Focus();
+            name.SelectAll();
+        }
+
+        void RemoveRow()
+        {
+            int at = list.SelectedIndex;
+            if (at < 0) return;
+            list.Items.RemoveAt(at);
+            if (list.Items.Count > 0) list.SelectedIndex = Math.Min(at, list.Items.Count - 1);
+            Fill();
+            Touch();
+        }
+
+        void MoveRow(int by)
+        {
+            int at = list.SelectedIndex, to = at + by;
+            if (at < 0 || to < 0 || to >= list.Items.Count) return;
+            object row = list.Items[at];
+            filling = true;
+            list.Items.RemoveAt(at);
+            list.Items.Insert(to, row);
+            filling = false;
+            list.SelectedIndex = to;
+            Fill();
+            Touch();
+        }
+
+        void Browse()
+        {
+            using (OpenFileDialog pick = new OpenFileDialog())
+            {
+                pick.Title = "Pick what the button opens";
+                pick.Filter = "Programs and shortcuts|*.exe;*.lnk;*.url|Everything|*.*";
+                pick.DereferenceLinks = false; // a shortcut can hold more than the program's place
+                pick.InitialDirectory = Environment.GetFolderPath(Environment.SpecialFolder.CommonPrograms);
+                if (pick.ShowDialog(this) == DialogResult.OK) detail.Text = "\"" + pick.FileName + "\"";
+            }
+        }
+
+        // ---------- Saving ----------
+        bool SaveAll()
+        {
+            List<Deck.Button> buttons = new List<Deck.Button>();
+            for (int i = 0; i < list.Items.Count; i++)
+            {
+                Row row = (Row)list.Items[i];
+                string wrong = null, label = row.Name.Trim(), more = row.Detail.Trim(), action = choices[row.What].Action;
+                Deck.Button button = null;
+                if (label == "") wrong = "it needs a name";
+                else if (label.IndexOfAny(new[] { '=', '[', ']' }) >= 0 || label[0] == '#') wrong = "its name can't have = [ ] in it, or start with #";
+                else if (action.EndsWith(" ") && (more == "" || more == "Win+")) wrong = row.What == Shortcut ? "it needs some keys" : "it needs something to open";
+                else
+                {
+                    if (row.What == Website && !IsSite(more)) more = "https://" + more;
+                    button = Deck.Understand(label + " = " + (action.EndsWith(" ") ? action + more : action), out wrong);
+                }
+                if (button == null)
+                {
+                    list.SelectedIndex = i;
+                    MessageBox.Show(this, "Check \"" + row + "\": " + wrong + ".", Text, MessageBoxButtons.OK, MessageBoxIcon.Information);
+                    return false;
+                }
+                button.Picture = row.Picture;
+                button.Color = row.Color;
+                buttons.Add(button);
+            }
+            try { Deck.Save(buttons, title.Text.Trim()); }
+            catch (Exception e)
+            {
+                MessageBox.Show(this, "It couldn't be saved: " + e.Message, Text, MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                return false;
+            }
+            Text = "Customize " + Deck.Title;
+            changed = false;
+            note.Text = "Saved. It's on the Moto now if it's connected.";
+            return true;
+        }
+
+        protected override void OnFormClosing(FormClosingEventArgs e)
+        {
+            if (changed && e.CloseReason == CloseReason.UserClosing)
+            {
+                DialogResult answer = MessageBox.Show(this, "Save your changes?", Text, MessageBoxButtons.YesNoCancel, MessageBoxIcon.Question);
+                e.Cancel = answer == DialogResult.Cancel || (answer == DialogResult.Yes && !SaveAll());
+            }
+            base.OnFormClosing(e);
+        }
+
+        protected override void OnFormClosed(FormClosedEventArgs e)
+        {
+            open = null;
+            base.OnFormClosed(e);
+            Dispose();
+        }
+
+        public static bool IsOpen { get { return open != null; } }
+
+        // A box that can write down the keys pressed in it, instead of typing them
+        class KeyBox : TextBox
+        {
+            bool catching;
+            public bool Catching { set { catching = ReadOnly = value; BackColor = SystemColors.Window; } }
+
+            protected override bool ProcessCmdKey(ref Message message, Keys keys)
+            {
+                if (!catching) return base.ProcessCmdKey(ref message, keys);
+                int code = (int)(keys & Keys.KeyCode);
+                if (code == 0x09 && (keys & (Keys.Control | Keys.Alt)) == 0) return base.ProcessCmdKey(ref message, keys); // Tab still goes to the next box
+                if (code == 0x10 || code == 0x11 || code == 0x12) return true; // Shift, Ctrl or Alt, with more to come
+                string key = Deck.NameOf(code);
+                if (key != "") Text = ((keys & Keys.Control) != 0 ? "Ctrl+" : "") + ((keys & Keys.Alt) != 0 ? "Alt+" : "") + ((keys & Keys.Shift) != 0 ? "Shift+" : "") + key;
+                return true;
+            }
         }
     }
 
@@ -1220,12 +1839,15 @@ static class MotoMouse
     {
         const string RunKey = @"Software\Microsoft\Windows\CurrentVersion\Run";
         static NotifyIcon icon;
-        static ToolStripMenuItem status, onOff, wifi, startup, speeds;
+        static ToolStripMenuItem status, onOff, wifi, startup, speeds, customize, update, updateItself;
+        static bool offering;        // the last bubble was about an update, so clicking it installs that
+        static bool offered;
         static Icon[] pictures;
         static string told = "", toldDeck = "";
 
-        public static void Run()
+        public static void Run(bool updated)
         {
+            Application.EnableVisualStyles();
             pictures = new[] { Picture(Color.FromArgb(99, 102, 241), false), Picture(Color.FromArgb(217, 119, 6), false), Picture(Color.FromArgb(100, 116, 139), true) };
             status = new ToolStripMenuItem("Starting\u2026");
             status.Enabled = false;
@@ -1238,9 +1860,12 @@ static class MotoMouse
             AddSpeed("Fastest", 2);
             wifi = Item("Use Wi-Fi when it's unplugged", delegate { Settings.Set("nowifi", Settings.Is("nowifi") ? "" : "yes"); Phone.Again(); Show(); });
             startup = Item("Start with Windows", delegate { SetStartup(!StartsWithWindows()); Show(); });
+            customize = Item("Customize", delegate { Deck.Load(); Editor.Open(); });
+            update = Item("Check for updates", delegate { if (Updates.Found) Updates.Install(); else Updates.Check(); Show(); });
+            updateItself = Item("Install updates by itself", delegate { Settings.Set("autoupdate", Settings.Is("autoupdate") ? "" : "yes"); if (Settings.Is("autoupdate") && Updates.Found) Updates.Install(); Show(); });
             ContextMenuStrip menu = new ContextMenuStrip();
             menu.Items.AddRange(new ToolStripItem[] { status, new ToolStripSeparator(), onOff, speeds, wifi, startup, new ToolStripSeparator(),
-                Item("Edit deck buttons", delegate { Deck.Load(); Notepad(Deck.FileName); }),
+                customize, update, updateItself, new ToolStripSeparator(),
                 Item("Show details", delegate { Notepad(Settings.LogFile); }),
                 Item("Quit", delegate { icon.Visible = false; Application.Exit(); }) });
             menu.Opening += delegate { Show(); };
@@ -1248,13 +1873,15 @@ static class MotoMouse
             icon = new NotifyIcon();
             icon.ContextMenuStrip = menu;
             icon.MouseClick += delegate(object sender, MouseEventArgs e) { if (e.Button == MouseButtons.Left && problem == null) { TurnOnOrOff(); Show(); } };
+            icon.BalloonTipClicked += delegate { if (offering) Updates.Install(); };
             Show();
             icon.Visible = true;
+            if (updated) Tell("Moto Mouse is updated", "This is version " + Version + ".", ToolTipIcon.None);
             if (StartsWithWindows()) SetStartup(true); // in case the folder moved
             if (!Settings.Is("welcomed"))
             {
                 Settings.Set("welcomed", "yes");
-                icon.ShowBalloonTip(8000, "Moto Mouse is here now", "Click this icon to turn it on or off. Right-click it for more.", ToolTipIcon.None);
+                Tell("Moto Mouse is here now", "Click this icon to turn it on or off. Right-click it for more.", ToolTipIcon.None);
             }
             System.Windows.Forms.Timer timer = new System.Windows.Forms.Timer();
             timer.Interval = 500;
@@ -1264,6 +1891,12 @@ static class MotoMouse
         }
 
         static void Notepad(string file) { try { Process.Start("notepad.exe", "\"" + file + "\""); } catch (Exception) { } }
+
+        static void Tell(string about, string text, ToolTipIcon kind)
+        {
+            offering = false;
+            icon.ShowBalloonTip(10000, about, text, kind);
+        }
 
         static ToolStripMenuItem Item(string text, EventHandler click)
         {
@@ -1286,6 +1919,12 @@ static class MotoMouse
 
         static void Show()
         {
+            if (Updates.Restart) // the new copy is waiting for this one to finish
+            {
+                icon.Visible = false;
+                Application.Exit();
+                return;
+            }
             bool off, connected;
             lock (gate) { off = paused; connected = Ready(); }
             string text = problem ?? (off ? "Off" : Phone.Status == "Off" ? "One moment\u2026" : Phone.Status);
@@ -1298,13 +1937,26 @@ static class MotoMouse
             onOff.Checked = !off;
             wifi.Checked = !Settings.Is("nowifi");
             startup.Checked = StartsWithWindows();
+            customize.Text = "Customize " + Deck.Title.Replace("&", "&&") + "\u2026";
+            update.Text = Updates.Working ? (Updates.Found ? "Installing the update\u2026" : "Looking for updates\u2026") : Updates.Found ? "Install the update" : "Check for updates";
+            update.Enabled = !Updates.Working;
+            customize.Enabled = !(Updates.Working && Updates.Found); // so nothing is half done when the new copy takes over
+            updateItself.Checked = Settings.Is("autoupdate");
+            string news = Updates.News;
+            if (news != "" && icon.Visible) { Updates.News = ""; Tell("Moto Mouse", news, ToolTipIcon.None); }
+            if (Updates.Found && !offered && !Updates.Working && icon.Visible)
+            {
+                offered = true;
+                Tell("Moto Mouse has an update", "Click here to install it. It takes a few seconds.", ToolTipIcon.None);
+                offering = true;
+            }
             foreach (ToolStripMenuItem item in speeds.DropDownItems) item.Checked = (double)item.Tag == Settings.Speed;
             // Without a window, this is how it asks for help. Once each time
             bool help = problem != null || text.StartsWith("Can't find adb") || text.StartsWith("Look at the Moto");
-            if (help && told != text && icon.Visible) icon.ShowBalloonTip(10000, "Moto Mouse needs you", text, ToolTipIcon.None);
+            if (help && told != text && icon.Visible) Tell("Moto Mouse needs you", text, ToolTipIcon.None);
             told = help ? text : "";
             string trouble = Deck.Trouble;
-            if (trouble != "" && trouble != toldDeck && icon.Visible) icon.ShowBalloonTip(10000, "Check your deck buttons", trouble, ToolTipIcon.None);
+            if (trouble != "" && trouble != toldDeck && icon.Visible) Tell("Check your deck buttons", trouble, ToolTipIcon.None);
             toldDeck = trouble;
         }
 
