@@ -324,19 +324,43 @@ function eventRow(ev) {
       } }, deleting === ev.id ? "Tap again to delete" : "Delete")));
 }
 
-// Shows as many rows as this screen has room for, so nobody has to scroll. A button leads to the rest
+// Sizes the list to the device: as many rows as it has room for, then rows as tall as the space left allows.
+// Nobody has to scroll, and a button leads to anything that didn't fit
+const SLIM_ROW = 38;
+const TALLEST_ROW = { today: 60, due: 84, calendar: 52 }; // on a phone; taller screens go up from here
+const TWO_LINES = 56; // from this height, the course gets its own line
 const MOST_ROWS = 40;
 const moreButton = (onclick) => el("button", { class: "btn more", type: "button", "data-focus": "more", hidden: true, onclick });
 
 function fit(screen) {
-  // A course name that would be cut off is left out. The color still shows it, and so does opening the row
-  const cut = Array.from(screen.querySelectorAll(".item:not(.opened) .title")).filter((n) => n.scrollWidth > n.clientWidth);
+  setRow(screen, SLIM_ROW);
+  if (screen.querySelector(".more")) hideExtraRows(screen);
+  if (screen.querySelector(".item") && screen.scrollHeight <= screen.clientHeight) {
+    let low = SLIM_ROW;
+    let high = Math.round((TALLEST_ROW[tab] || SLIM_ROW) * Math.max(1, Math.min(1.35, screen.clientHeight / 800)));
+    while (low < high) {
+      const middle = Math.ceil((low + high) / 2);
+      setRow(screen, middle);
+      if (screen.scrollHeight > screen.clientHeight) high = middle - 1;
+      else low = middle;
+    }
+    setRow(screen, low);
+  }
+  // On one line, a course name that would be cut off is left out. The color still shows it, and so does opening the row
+  const cut = Array.from(screen.querySelectorAll("#screen:not(.roomy) .item:not(.opened) .title")).filter((n) => n.scrollWidth > n.clientWidth);
   for (const title of cut) {
     const course = title.querySelector("small");
     if (course) course.hidden = true;
   }
+}
+
+function setRow(screen, height) {
+  screen.style.setProperty("--row", height + "px");
+  screen.classList.toggle("roomy", height >= TWO_LINES);
+}
+
+function hideExtraRows(screen) {
   const more = screen.querySelector(".more");
-  if (!more) return;
   const rows = Array.from(screen.querySelectorAll(".item"));
   const extra = +more.dataset.extra || 0;
   let shown = rows.length;
