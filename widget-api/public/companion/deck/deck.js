@@ -43,7 +43,19 @@ const PICTURES = {
   web: '<circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3c5 5 5 13 0 18M12 3c-5 5-5 13 0 18"/>',
   app: '<rect x="3" y="4" width="18" height="16" rx="2"/><path d="M3 9h18M6.5 6.5h.01M9.5 6.5h.01"/>',
   keys: '<rect x="2" y="6" width="20" height="12" rx="2"/><path d="M6 10h.01M10 10h.01M14 10h.01M18 10h.01M8 14h8"/>',
+  game: '<path d="M7 7h10a5 5 0 0 1 4.9 4l.9 4.5a2.7 2.7 0 0 1-4.6 2.3L16 15.5H8l-2.2 2.3a2.7 2.7 0 0 1-4.6-2.3l.9-4.5A5 5 0 0 1 7 7z"/><path d="M8 9.5v3.5M6.2 11.2h3.6M15 12.5h.01M17.5 10h.01"/>',
+  music: '<path d="M9 18V5l11-2v13"/><circle class="solid" cx="6" cy="18" r="3"/><circle class="solid" cx="17" cy="16" r="3"/>',
+  chat: '<path d="M21 12a8 8 0 0 1-8 8H4l1.8-3.6A8 8 0 0 1 13 4a8 8 0 0 1 8 8z"/><path d="M9.5 12h.01M13 12h.01M16.5 12h.01"/>',
+  mic: '<rect class="solid" x="9" y="2" width="6" height="12" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v4M8.5 22h7"/>',
+  video: '<rect x="2" y="5" width="20" height="14" rx="3"/><path class="solid" d="M10 9v6l5-3z"/>',
+  folder: '<path d="M3 6a2 2 0 0 1 2-2h4l2.5 3H19a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/>',
+  star: '<path class="solid" d="m12 3 2.8 5.7 6.2.9-4.5 4.4 1.1 6.2L12 17.3l-5.6 2.9 1.1-6.2L3 9.6l6.2-.9z"/>',
+  home: '<path d="M3 11.5 12 4l9 7.5M5.5 9.5V20h13V9.5M10 20v-6h4v6"/>',
+  book: '<path d="M12 6c-2-1.7-5-2-9-2v14c4 0 7 .3 9 2 2-1.7 5-2 9-2V4c-4 0-7 .3-9 2zM12 6v14"/>',
+  bolt: '<path class="solid" d="M13 2 4 14h7l-1 8 9-12h-7z"/>',
 };
+
+const COLORS = ["red", "orange", "yellow", "green", "blue", "purple", "pink"]; // in deck.css
 
 function picture(name) {
   const known = Object.prototype.hasOwnProperty.call(PICTURES, name) ? PICTURES[name] : PICTURES.keys;
@@ -52,6 +64,7 @@ function picture(name) {
 
 // ---------- The buttons ----------
 let buttons = store.get("deck", []); // the last ones shown, so it looks right while the laptop is off
+let title = store.get("deck_name", "") || "Moto Deck";
 let arriving = null; // a new list on its way from the laptop
 let state = "looking"; // "looking", "old" (a Moto Mouse from before the Deck), "off", or "on"
 let trouble = ""; // a button that just didn't work
@@ -59,6 +72,8 @@ let trouble = ""; // a button that just didn't work
 const SAY = { looking: "Looking for your laptop…", old: "Moto Mouse on your laptop needs the update", off: "Moto Mouse is off on your laptop", on: "Connected" };
 
 function show() {
+  document.title = title;
+  $("name").textContent = title;
   $("status").textContent = trouble || SAY[state];
   $("status").className = trouble || state === "old" ? "bad" : state === "on" ? "good" : "";
   $("deck").classList.toggle("asleep", state !== "on");
@@ -72,10 +87,11 @@ function build() {
   const deck = $("deck");
   letUp();
   deck.textContent = "";
-  buttons.forEach(({ name, icon }, i) => {
+  buttons.forEach(({ name, icon, color }, i) => {
     const button = document.createElement("button");
     const words = document.createElement("span");
     button.type = "button";
+    if (COLORS.includes(color)) button.className = color;
     words.textContent = name;
     button.append(picture(icon), words);
     button.addEventListener("click", () => press(i));
@@ -86,7 +102,7 @@ function build() {
   if (!buttons.length) {
     const none = document.createElement("p");
     none.className = "none";
-    none.textContent = state === "on" ? "No buttons yet. On your laptop, right-click the Moto Mouse icon and choose Edit deck buttons." : "Your buttons show up here once your laptop is connected.";
+    none.textContent = state === "on" ? "No buttons yet. On your laptop, right-click the Moto Mouse icon and choose Customize." : "Your buttons show up here once your laptop is connected.";
     deck.append(none);
   }
   arrange();
@@ -212,14 +228,18 @@ function sendSetup() {
 
 const words = (hex) => (hex || "").replace(/..../g, (code) => String.fromCharCode(parseInt(code, 16)));
 
-function laptopSays([what, a, b, c]) {
+function laptopSays([what, a, b, c, d]) {
   heard = Date.now();
   if (what === "ping") say("pong");
-  else if (what === "buttons") {
+  else if (what === "name") {
+    title = words(a);
+    store.set("deck_name", title);
+    show();
+  } else if (what === "buttons") {
     arriving = { count: +a, list: [] };
     if (!+a) finishList();
   } else if (what === "button" && arriving) {
-    arriving.list[+a] = { icon: b, name: words(c) };
+    arriving.list[+a] = { icon: b, name: words(c), color: d };
     if (+a === arriving.count - 1) finishList();
   } else if (what === "on" || what === "off") change(what);
   else if (what === "ran" || what === "failed") flash(+a, what === "ran");
