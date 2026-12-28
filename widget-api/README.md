@@ -30,3 +30,5 @@ This also means anyone who can change this repo or the Vercel project can change
 ## The phone version
 
 `public/companion` is a full-screen version of the tracker for phones. The tracker notices when someone is on a phone and offers it. Each phone gets linked to one account, with a link that works once. To turn it off, set **Phone Version** to Admin Only in Releases.
+
+Two files here are shared with the tracker, so a change to either one updates both: `shs_schedule.py` (bell times and holidays) and `planner.py` (the study plan).

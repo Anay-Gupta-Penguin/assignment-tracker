@@ -23,6 +23,7 @@ POST /api/widget?action=status  body {"id": .., "status": ..} -> {"ok": true}
 POST /api/widget?action=add     body {"id": .., "title": .., "course": .., "due": .., "type": .., "priority": ..} -> {"ok": true}
 POST /api/widget?action=event   body {"id": .., "title": .., "date": .., "end_date": .., "start": .., "end": .., "notes": ..} -> {"ok": true}
 POST /api/widget?action=event_delete  body {"id": ..}          -> {"ok": true}
+POST /api/widget?action=slot    body {"key": .., "done": true or false, "time": ..} -> {"ok": true}   (one part of the study plan)
 POST /api/widget?action=unlink  body {}                        -> {"ok": true}
 """
 
@@ -44,7 +45,8 @@ import psycopg2
 import psycopg2.extras
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-import shs_schedule  # noqa: E402  (in the folder above this one)
+import planner  # noqa: E402  (these two are in the folder above this one)
+import shs_schedule  # noqa: E402
 
 SETUP_MINUTES = 60  # keep in step with WIDGET_SETUP_MINUTES in streamlit_app.py
 MAX_BODY_BYTES = 4096
@@ -305,7 +307,9 @@ def _companion(cur, device: str) -> dict:
         for r in cur.fetchall()
     ]
     cur.execute(
-        "SELECT title, notes FROM assignments WHERE user_id = %s AND title IN ('__SYSTEM_EVENTS__', '__SYSTEM_COURSES__', '__SYSTEM_THEME_CONFIG__')", (user_id,)
+        "SELECT title, notes FROM assignments WHERE user_id = %s AND title IN ('__SYSTEM_EVENTS__', '__SYSTEM_COURSES__', '__SYSTEM_THEME_CONFIG__', "
+        "'__SYSTEM_SCHEDULE__', '__SYSTEM_MAX_WORK_CONFIG__', '__SYSTEM_COMPLETED_SLOTS__')",
+        (user_id,),
     )
     raw = {r["title"]: r["notes"] for r in cur.fetchall()}
     saved = {title: _saved_list(raw.get(title)) for title in ("__SYSTEM_EVENTS__", "__SYSTEM_COURSES__")}
@@ -320,11 +324,94 @@ def _companion(cur, device: str) -> dict:
             ),
             key=lambda ev: _start_minutes(ev["start"]),
         ),
+        "plan": _plan(cur, user, items, raw),
         "theme": _theme(raw.get("__SYSTEM_THEME_CONFIG__")),
         "courses": [str(c) for c in saved.get("__SYSTEM_COURSES__", [])],
         "schedule": [],
         "schedule_settings": _schedule_settings(cur, user_id),
     }
+
+
+def _saved_dict(raw) -> dict:
+    try:
+        parsed = json.loads(raw or "{}")
+    except ValueError:
+        return {}
+    return parsed if isinstance(parsed, dict) else {}
+
+
+def _plan(cur, user: dict, items: list, raw: dict):
+    """The same seven days as the tracker's Planner tab, or None when the planner is off for this student."""
+    cur.execute("SELECT status FROM feature_flags WHERE feature_key = 'ai_study_planner'")
+    flag = cur.fetchone()
+    if flag and flag["status"] == "admin_only" and str(user["email"]).strip().lower() not in ADMIN_EMAILS:
+        return None
+    now = datetime.now(ZoneInfo("America/New_York"))
+    tasks = [
+        {"id": t["id"], "title": t["title"], "course": t["course"], "due_date": t["due"], "status": t["status"], "priority": t["priority"], "atype": t["type"], "eta": t["eta"], "notes": t["notes"]}
+        for t in items
+    ]
+    saved_limits = _saved_dict(raw.get("__SYSTEM_MAX_WORK_CONFIG__"))
+    limits = {d: saved_limits[d] if isinstance(saved_limits.get(d), int) else 60 for d in planner.DAYS_OF_WEEK}
+    busy = [b for b in _saved_list(raw.get("__SYSTEM_SCHEDULE__")) if isinstance(b, dict)]
+    plan = planner.generate_ai_study_plan(tasks, busy, limits, now)["plan"]
+    done = _saved_dict(raw.get("__SYSTEM_COMPLETED_SLOTS__")).get(now.date().isoformat())
+    done = done if isinstance(done, dict) else {}
+    placed = {s["task_id"] for d in plan.values() for s in d["slots"]} | {s.get("task_id") for s in done.values() if isinstance(s, dict)}
+    days = []
+    for offset in range(7):
+        day = now.date() + timedelta(days=offset)
+        info = plan.get(planner.DAYS_OF_WEEK[day.weekday()], {"busy": [], "slots": []})
+        days.append({
+            "date": day.isoformat(),
+            "busy": info["busy"],
+            "slots": [{"key": s["slot_key"], "task": s["task_id"], "title": s["title"], "course": s["course"], "time": s["time"], "minutes": s["eta_mins"]} for s in info["slots"]],
+        })
+    return {"days": days, "done": list(done), "unplaced": [t["title"] for t in items if t["id"] not in placed]}
+
+
+SLOT_RE = re.compile(r"daily_(.{1,80})_(\d{4}-\d{2}-\d{2})")
+
+
+def _slot(cur, device: str, body: dict) -> dict:
+    """Checks off one part of the plan for today, the way the tracker does, or puts it back."""
+    user, problem = _companion_user(cur, device)
+    if problem:
+        return {"ok": False, "error": problem}
+    user_id, key = user["id"], str(body.get("key") or "")
+    match = SLOT_RE.fullmatch(key)
+    if not match or not _iso_day(match[2]):
+        return {"ok": False, "error": "bad slot"}
+    slot = None
+    if body.get("done"):
+        cur.execute("SELECT * FROM assignments WHERE id = %s AND user_id = %s AND COALESCE(course, '') <> 'CONFIG'", (match[1], user_id))
+        task = cur.fetchone()
+        if not task:
+            return {"ok": False, "error": "no such assignment"}
+        title, kind = str(task["title"] or "Untitled"), str(task["atype"] or "Homework")
+        study = planner.is_study_task(kind, title, _read_notes(task["notes"])[0])
+        day = datetime.strptime(match[2], "%Y-%m-%d")
+        when = str(body.get("time") or "")
+        slot = {
+            "slot_key": key, "task_id": match[1], "day_name": planner.DAYS_OF_WEEK[day.weekday()], "day_date_str": match[2],
+            "time": when if re.fullmatch(r"\d{1,2}:\d{2} [AP]M - \d{1,2}:\d{2} [AP]M", when) else "",
+            "title": planner.format_study_display_title(title) if study else title, "course": str(task["course"] or "GENERAL").upper(),
+            "priority": planner.priority_to_label(_priority(task["priority"])), "eta_mins": planner.parse_eta_to_mins(task["eta"]),
+        }
+    now = datetime.now(ZoneInfo("America/New_York"))
+    row_id = str(uuid.uuid5(uuid.NAMESPACE_DNS, f"user_completed_slots_config_{user_id}"))  # same id as _cfg_uuid in streamlit_app.py
+    cur.execute(
+        """
+        INSERT INTO assignments (id, user_id, title, course, due_date, status, priority, atype, eta, notes, created_at)
+        VALUES (%s, %s, '__SYSTEM_COMPLETED_SLOTS__', 'CONFIG', '', 'Not Started', 0, 'Other', '', '{}', %s) ON CONFLICT (id) DO NOTHING
+        """,
+        (row_id, user_id, now.isoformat()),
+    )
+    # Holds the row, so a check-off made in the tracker at the same moment isn't lost
+    cur.execute("SELECT notes FROM assignments WHERE id = %s FOR UPDATE", (row_id,))
+    changed = planner.change_completed_slot(cur.fetchone()["notes"], now.date().isoformat(), key, slot)
+    cur.execute("UPDATE assignments SET notes = %s WHERE id = %s", (changed, row_id))
+    return {"ok": True}
 
 
 def _priority(value) -> int:
@@ -461,6 +548,8 @@ class handler(BaseHTTPRequestHandler):
                         reply = _done(cur, device, str(body.get("id") or ""))
                     elif action == "status":
                         reply = _status(cur, device, body)
+                    elif action == "slot":
+                        reply = _slot(cur, device, body)
                     elif action in ("event", "event_delete"):
                         reply = _change_event(cur, device, body, delete=action == "event_delete")
                     elif action == "unlink":
