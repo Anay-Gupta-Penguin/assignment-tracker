@@ -1,0 +1,29 @@
+<!DOCTYPE html>
+<!-- Buttons that control the owner's laptop, through Moto Mouse (moto-mouse/README.md). Anyone else is sent back to the phone version. -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; font-src 'self'; connect-src 'self' ws://localhost:47800; worker-src 'self'; base-uri 'none'; form-action 'none'">
+<meta name="referrer" content="no-referrer">
+<meta name="robots" content="noindex">
+<meta name="theme-color" content="#070a12">
+<title>Deck</title>
+<link rel="icon" href="/companion/icon-192.png">
+<link rel="preload" href="/companion/source-sans.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="/companion/style.css">
+<link rel="stylesheet" href="/companion/deck/deck.css">
+</head>
+<body>
+<main id="screen">
+  <header><div id="clock"></div><p id="status" role="status"></p></header>
+  <div id="deck"></div>
+</main>
+<nav id="tabs" aria-label="Deck options">
+  <button type="button" id="mouse"></button>
+  <button type="button" id="awake" hidden></button>
+  <button type="button" id="back">Tracker</button>
+</nav>
+<script src="/companion/deck/deck.js"></script>
+</body>
+</html>
