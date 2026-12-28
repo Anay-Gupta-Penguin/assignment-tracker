@@ -62,9 +62,15 @@ static class MotoMouse
             Settings.Load();
             paused = Settings.Is("off");
 
-            TcpListener listener = new TcpListener(IPAddress.Loopback, Port); // this laptop only, so no firewall question
-            try { listener.Start(); StartThread(delegate { Listen(listener); }); }
-            catch (SocketException) { problem = "Another program is using port " + Port + ". Restart the laptop."; }
+            TcpListener listener = StartListening();
+            if (listener == null)
+            {
+                // The first version of this program could leave adb running with the port still open
+                Phone.CloseLeftovers();
+                for (int i = 0; i < 10 && listener == null; i++) { Thread.Sleep(300); listener = StartListening(); }
+            }
+            if (listener != null) StartThread(delegate { Listen(listener); });
+            else problem = "Another program is using port " + Port + ". Restart the laptop.";
 
             StartThread(SendMail);
             StartThread(Watch);
@@ -76,6 +82,17 @@ static class MotoMouse
             return 0;
         }
     }
+
+    static TcpListener StartListening()
+    {
+        TcpListener listener = new TcpListener(IPAddress.Loopback, Port); // this laptop only, so no firewall question
+        KeepPrivate(listener.Server);
+        try { listener.Start(); return listener; }
+        catch (SocketException) { listener.Stop(); return null; }
+    }
+
+    // Programs started from here (adb) would otherwise get a copy of the connection, and keep it open after this one ends
+    static void KeepPrivate(Socket socket) { SetHandleInformation(socket.Handle, 1, 0); }
 
     static void TurnOnOrOff()
     {
@@ -435,6 +452,7 @@ static class MotoMouse
         Link link = null;
         try
         {
+            KeepPrivate(client.Client);
             link = Link.Open(client, early);
             if (link == null) return;
             Link old;
@@ -837,6 +855,20 @@ static class MotoMouse
             if (adb != null) Run(adb, "kill-server", false);
         }
 
+        public static void CloseLeftovers()
+        {
+            string file = FindAdb();
+            if (file == null) return;
+            Log("Port " + Port + " was still in use, so adb is being restarted");
+            Run(file, "kill-server", true);
+            foreach (Process process in Process.GetProcessesByName("adb"))
+            {
+                // Only the copy that belongs to Moto Mouse
+                try { if (string.Equals(process.MainModule.FileName, file, StringComparison.OrdinalIgnoreCase)) process.Kill(); }
+                catch (Exception) { }
+            }
+        }
+
         static string FindAdb()
         {
             string here = AppDomain.CurrentDomain.BaseDirectory;
@@ -981,7 +1013,7 @@ static class MotoMouse
 
             icon = new NotifyIcon();
             icon.ContextMenuStrip = menu;
-            icon.MouseClick += delegate(object sender, MouseEventArgs e) { if (e.Button == MouseButtons.Left) { TurnOnOrOff(); Show(); } };
+            icon.MouseClick += delegate(object sender, MouseEventArgs e) { if (e.Button == MouseButtons.Left && problem == null) { TurnOnOrOff(); Show(); } };
             Show();
             icon.Visible = true;
             if (StartsWithWindows()) SetStartup(true); // in case the folder moved
@@ -1112,6 +1144,7 @@ static class MotoMouse
     [DllImport("user32.dll")] static extern IntPtr GetKeyboardLayout(uint thread);
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int ToUnicodeEx(uint key, uint scan, byte[] state, StringBuilder text, int size, uint flags, IntPtr layout);
     [DllImport("iphlpapi.dll")] static extern int SendARP(int address, int source, byte[] mac, ref int length);
+    [DllImport("kernel32.dll")] static extern bool SetHandleInformation(IntPtr handle, uint which, uint value);
     [DllImport("kernel32.dll")] static extern uint GetCurrentThreadId();
     [DllImport("user32.dll")] static extern IntPtr CallNextHookEx(IntPtr hook, int code, IntPtr message, IntPtr info);
     [DllImport("user32.dll")] static extern int GetMessage(out MSG msg, IntPtr window, uint from, uint to);
