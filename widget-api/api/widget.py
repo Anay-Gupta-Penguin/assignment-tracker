@@ -21,6 +21,8 @@ The phone version (public/companion) links the same way. When it's set to Admin 
 GET  /api/widget?action=companion                         -> everything the companion shows
 POST /api/widget?action=status  body {"id": .., "status": ..} -> {"ok": true}
 POST /api/widget?action=add     body {"id": .., "title": .., "course": .., "due": .., "type": .., "priority": ..} -> {"ok": true}
+POST /api/widget?action=event   body {"id": .., "title": .., "date": .., "end_date": .., "start": .., "end": .., "notes": ..} -> {"ok": true}
+POST /api/widget?action=event_delete  body {"id": ..}          -> {"ok": true}
 POST /api/widget?action=unlink  body {}                        -> {"ok": true}
 """
 
@@ -29,6 +31,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import uuid
 import sys
 import time
 from datetime import datetime, timedelta
@@ -262,6 +265,17 @@ def _saved_list(raw) -> list:
     return parsed if isinstance(parsed, list) else []
 
 
+def _theme(raw) -> dict:
+    """The parts of the student's theme that the phone version copies. Photo backgrounds stay on the site."""
+    try:
+        cfg = json.loads(raw or "{}")
+    except ValueError:
+        cfg = {}
+    if not isinstance(cfg, dict):
+        return {}
+    return {k: str(cfg[k])[:60] for k in ("preset", "mode", "accent", "bg_type", "solid_bg", "grad_1", "grad_2") if cfg.get(k)}
+
+
 def _iso_day(value) -> str:
     try:
         return datetime.strptime(str(value or "")[:10], "%Y-%m-%d").date().isoformat()
@@ -291,20 +305,22 @@ def _companion(cur, device: str) -> dict:
         for r in cur.fetchall()
     ]
     cur.execute(
-        "SELECT title, notes FROM assignments WHERE user_id = %s AND title IN ('__SYSTEM_EVENTS__', '__SYSTEM_COURSES__')", (user_id,)
+        "SELECT title, notes FROM assignments WHERE user_id = %s AND title IN ('__SYSTEM_EVENTS__', '__SYSTEM_COURSES__', '__SYSTEM_THEME_CONFIG__')", (user_id,)
     )
-    saved = {r["title"]: _saved_list(r["notes"]) for r in cur.fetchall()}
+    raw = {r["title"]: r["notes"] for r in cur.fetchall()}
+    saved = {title: _saved_list(raw.get(title)) for title in ("__SYSTEM_EVENTS__", "__SYSTEM_COURSES__")}
     return {
         "linked": True,
         "account": user["email"].split("@")[0],
         "items": items,
         "events": sorted(
             (
-                {**{k: str(ev.get(k) or "") for k in ("title", "start", "end", "notes")}, "date": _iso_day(ev.get("date")), "end_date": _iso_day(ev.get("end_date"))}
+                {**{k: str(ev.get(k) or "") for k in ("id", "title", "start", "end", "notes")}, "date": _iso_day(ev.get("date")), "end_date": _iso_day(ev.get("end_date"))}
                 for ev in saved.get("__SYSTEM_EVENTS__", []) if isinstance(ev, dict) and _iso_day(ev.get("date"))
             ),
             key=lambda ev: _start_minutes(ev["start"]),
         ),
+        "theme": _theme(raw.get("__SYSTEM_THEME_CONFIG__")),
         "courses": [str(c) for c in saved.get("__SYSTEM_COURSES__", [])],
         "schedule": [],
         "schedule_settings": _schedule_settings(cur, user_id),
@@ -346,6 +362,53 @@ def _add(cur, device: str, body: dict) -> dict:
             datetime.now(ZoneInfo("America/New_York")).isoformat(),
         ),
     )
+    return {"ok": True}
+
+
+def _clock(value) -> str:
+    """A time the way the tracker saves it, like "6:30 PM", or "" when it isn't one."""
+    try:
+        return datetime.strptime(str(value or "").strip().upper(), "%I:%M %p").strftime("%I:%M %p").lstrip("0")
+    except ValueError:
+        return ""
+
+
+def _change_event(cur, device: str, body: dict, delete: bool) -> dict:
+    """Adds, edits, or deletes one calendar event, leaving the rest of the list as it is."""
+    user, problem = _companion_user(cur, device)
+    if problem:
+        return {"ok": False, "error": problem}
+    user_id, event_id = user["id"], str(body.get("id") or "")
+    event = None
+    if not UUID_RE.fullmatch(event_id):
+        return {"ok": False, "error": "bad event"}
+    if not delete:
+        date, end_date = _iso_day(body.get("date")), _iso_day(body.get("end_date"))
+        event = {
+            "id": event_id, "title": str(body.get("title") or "").strip()[:100], "date": date, "end_date": end_date if end_date > date else "",
+            "start": _clock(body.get("start")), "end": _clock(body.get("end")), "notes": str(body.get("notes") or "").strip()[:1000],
+        }
+        if not event["title"] or not date:
+            return {"ok": False, "error": "bad event"}
+    row_id = str(uuid.uuid5(uuid.NAMESPACE_DNS, f"user_events_config_{user_id}"))  # same id as _cfg_uuid in streamlit_app.py
+    cur.execute(
+        """
+        INSERT INTO assignments (id, user_id, title, course, due_date, status, priority, atype, eta, notes, created_at)
+        VALUES (%s, %s, '__SYSTEM_EVENTS__', 'CONFIG', '', 'Not Started', 0, 'Other', '', '[]', %s) ON CONFLICT (id) DO NOTHING
+        """,
+        (row_id, user_id, datetime.now(ZoneInfo("America/New_York")).isoformat()),
+    )
+    # Holds the row, so a change made in the tracker at the same moment isn't lost
+    cur.execute("SELECT notes FROM assignments WHERE id = %s FOR UPDATE", (row_id,))
+    events = [ev for ev in _saved_list(cur.fetchone()["notes"]) if isinstance(ev, dict)]
+    known = any(ev.get("id") == event_id for ev in events)
+    if event and not known and len(events) >= 1000:
+        return {"ok": False, "error": "too many events"}
+    if not event:
+        events = [ev for ev in events if ev.get("id") != event_id]
+    else:
+        events = [event if ev.get("id") == event_id else ev for ev in events] if known else events + [event]
+    cur.execute("UPDATE assignments SET notes = %s WHERE id = %s", (json.dumps(events), row_id))
     return {"ok": True}
 
 
@@ -398,6 +461,8 @@ class handler(BaseHTTPRequestHandler):
                         reply = _done(cur, device, str(body.get("id") or ""))
                     elif action == "status":
                         reply = _status(cur, device, body)
+                    elif action in ("event", "event_delete"):
+                        reply = _change_event(cur, device, body, delete=action == "event_delete")
                     elif action == "unlink":
                         cur.execute("DELETE FROM widget_links WHERE device_id = %s AND linked_at IS NOT NULL", (device,))
                         reply = {"ok": True}
