@@ -7,29 +7,38 @@
 //   3. When that pointer leaves the far side of the phone, the real one appears on the other screen.
 //   4. Clicking a box you can type in on the phone sends the keyboard there too, until you click away or leave.
 //
-// What it doesn't do: the rest of the time it can't see the keyboard (only its own Ctrl+Alt+M shortcut). It saves
-// nothing, and only talks to this laptop and the phone on the cable. Start it with "Start Moto Mouse.cmd".
+// What it doesn't do: the rest of the time it can't see the keyboard (only its own Ctrl+Alt+M shortcut), and while
+// it's off it can't see the mouse either. It only talks to this laptop and the phone, by cable or home Wi-Fi.
+// It saves its settings, the phone's Wi-Fi address, and which router is home, but nothing you do with it.
+//
+// It has no window, just an icon by the clock. Start it with "Start Moto Mouse.cmd".
 //
 // Written for the C# 5 compiler that comes with Windows, so nothing has to be installed to build it.
 
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
+using System.Drawing;
+using System.Drawing.Drawing2D;
 using System.Globalization;
 using System.IO;
 using System.Net;
+using System.Net.NetworkInformation;
 using System.Net.Sockets;
 using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Text;
 using System.Threading;
+using System.Windows.Forms;
+using Microsoft.Win32;
 
 static class MotoMouse
 {
     const int Port = 47800; // the companion page looks for this one
     const string Page = "https://assignment-tracker-lovat-two.vercel.app"; // the only site allowed to connect
 
-    static double speed = 1.0;
+    const int RelayPort = 47801; // where the phone's helper waits for this program (PhoneRelay.java)
+    const int WifiPort = 5555;   // the usual one for Android debugging over Wi-Fi
 
     // ---------- Shared between threads, only touched while holding "gate" ----------
     static readonly object gate = new object();
@@ -42,37 +51,58 @@ static class MotoMouse
     static readonly List<string> outbox = new List<string>();
     static readonly AutoResetEvent mail = new AutoResetEvent(false);
 
-    static int Main(string[] args)
+    [STAThread]
+    static int Main()
     {
-        foreach (string arg in args)
-        {
-            double value;
-            if (arg.StartsWith("speed=") && double.TryParse(arg.Substring(6), NumberStyles.Float, CultureInfo.InvariantCulture, out value) && value >= 0.1 && value <= 10) speed = value;
-        }
         bool onlyOne;
         using (new Mutex(true, "MotoMouse", out onlyOne))
         {
-            if (!onlyOne) { Console.WriteLine("Moto Mouse is already running in another window."); return 1; }
+            if (!onlyOne) return 1; // its icon is already there
             try { SetProcessDpiAwarenessContext(new IntPtr(-4)); } catch (EntryPointNotFoundException) { SetProcessDPIAware(); }
+            Settings.Load();
+            paused = Settings.Is("off");
 
-            TcpListener listener = new TcpListener(IPAddress.Loopback, Port); // this laptop only, so no firewall question
-            try { listener.Start(); }
-            catch (SocketException) { Console.WriteLine("Another program is using port " + Port + ". Restart the laptop and try again."); return 1; }
+            TcpListener listener = StartListening();
+            if (listener == null)
+            {
+                // The first version of this program could leave adb running with the port still open
+                Phone.CloseLeftovers();
+                for (int i = 0; i < 10 && listener == null; i++) { Thread.Sleep(300); listener = StartListening(); }
+            }
+            if (listener != null) StartThread(delegate { Listen(listener); });
+            else problem = "Another program is using port " + Port + ". Restart the laptop.";
 
-            Console.WriteLine("Moto Mouse is on. Keep this window open (you can minimize it).");
-            Console.WriteLine("  Ctrl+Alt+M  gets your mouse back right away, and turns crossing off or on");
-            Console.WriteLine("  Hold Ctrl   while crossing to skip the phone");
-            Console.WriteLine("  Click a typing box on the Moto to use the keyboard there. Esc stops typing");
-            Console.WriteLine("  Close this window to stop");
-            Console.WriteLine();
-
-            StartThread(delegate { Listen(listener); });
             StartThread(SendMail);
             StartThread(Watch);
             StartThread(MouseThread);
-            StatusLoop(); // the only thread that writes to the window, because Windows can freeze writing
+            StartThread(Phone.Look);
+            StartThread(Phone.Dial);
+            Tray.Run(); // until Quit
+            Phone.Stop();
             return 0;
         }
+    }
+
+    static TcpListener StartListening()
+    {
+        TcpListener listener = new TcpListener(IPAddress.Loopback, Port); // this laptop only, so no firewall question
+        KeepPrivate(listener.Server);
+        try { listener.Start(); return listener; }
+        catch (SocketException) { listener.Stop(); return null; }
+    }
+
+    // Programs started from here (adb) would otherwise get a copy of the connection, and keep it open after this one ends
+    static void KeepPrivate(Socket socket) { SetHandleInformation(socket.Handle, 1, 0); }
+
+    static void TurnOnOrOff()
+    {
+        lock (gate)
+        {
+            paused = !paused;
+            LetGo();
+        }
+        PostThreadMessage(mouseThread, Changed, IntPtr.Zero, IntPtr.Zero);
+        Settings.Set("off", paused ? "yes" : "");
     }
 
     static void StartThread(ThreadStart work)
@@ -84,37 +114,51 @@ static class MotoMouse
 
     // ---------- The mouse ----------
     static HookProc hook; // kept here so it isn't cleaned up while Windows still uses it
-    static volatile string mouseProblem;
+    static IntPtr mouseHandle; // zero while it's off or there's no phone
+    static volatile string problem; // something only the person can fix
 
     static void MouseThread()
     {
         mouseThread = GetCurrentThreadId();
         keyHook = OnKey;
+        MSG msg;
+        PeekMessage(out msg, IntPtr.Zero, 0, 0, 0); // gives this thread its message queue, before anything is sent to it
         Thread.CurrentThread.Priority = ThreadPriority.Highest;
         hook = OnMouse;
-        if (SetWindowsHookEx(14, hook, GetModuleHandle(null), 0) == IntPtr.Zero) mouseProblem = "Windows didn't let Moto Mouse follow the mouse (error " + Marshal.GetLastWin32Error() + ").";
         if (!RegisterHotKey(IntPtr.Zero, 1, 0x4003, 0x4D)) // Ctrl+Alt+M
         {
             // Never run without the way out
-            mouseProblem = "Another program already uses Ctrl+Alt+M. Close it, then start Moto Mouse again.";
-            lock (gate) paused = true;
+            problem = "Another program already uses Ctrl+Alt+M. Close it, then start Moto Mouse again.";
         }
-        MSG msg;
         while (GetMessage(out msg, IntPtr.Zero, 0, 0) > 0)
         {
-            if (msg.message == KeysChanged) FollowKeys();
-            if (msg.message != 0x0312 || mouseProblem != null) continue;
-            lock (gate)
-            {
-                paused = !paused;
-                LetGo();
-            }
+            if (msg.message == Changed) { FollowMouse(); FollowKeys(); }
+            if (msg.message == 0x0312) TurnOnOrOff();
         }
     }
 
-    // ---------- The keyboard ----------
-    const uint KeysChanged = 0x8000;
+    const uint Changed = 0x8000;
     static uint mouseThread;
+
+    static bool WantsMouse()
+    {
+        // The end of a press that started on the phone still has to be kept from Windows
+        return problem == null && ((!paused && phone != null) || swallowLeftUp || swallowRightUp || swallowMiddleUp);
+    }
+
+    static void FollowMouse()
+    {
+        bool want;
+        lock (gate) want = WantsMouse();
+        if (want && mouseHandle == IntPtr.Zero)
+        {
+            mouseHandle = SetWindowsHookEx(14, hook, GetModuleHandle(null), 0);
+            if (mouseHandle == IntPtr.Zero) problem = "Windows didn't let Moto Mouse follow the mouse (error " + Marshal.GetLastWin32Error() + ").";
+        }
+        else if (!want && mouseHandle != IntPtr.Zero && UnhookWindowsHookEx(mouseHandle)) mouseHandle = IntPtr.Zero;
+    }
+
+    // ---------- The keyboard ----------
     static HookProc keyHook;
     static IntPtr keyHandle;                      // zero whenever nothing is being typed on the phone
     static readonly long[] taken = new long[256]; // when each key that went to the phone was last seen held down
@@ -123,7 +167,7 @@ static class MotoMouse
     {
         if (typing == on) return;
         typing = on;
-        PostThreadMessage(mouseThread, KeysChanged, IntPtr.Zero, IntPtr.Zero);
+        PostThreadMessage(mouseThread, Changed, IntPtr.Zero, IntPtr.Zero);
     }
 
     // Starts or stops following the keyboard. It only stops once the last key is up, so a held Enter
@@ -254,8 +298,8 @@ static class MotoMouse
         {
             POINT real;
             if (!GetCursorPos(out real)) return true;
-            x += (mouse.pt.x - real.x) * speed; // the real pointer stays still, so this is just the movement
-            y += (mouse.pt.y - real.y) * speed;
+            x += (mouse.pt.x - real.x) * Settings.Speed; // the real pointer stays still, so this is just the movement
+            y += (mouse.pt.y - real.y) * Settings.Speed;
             double along = sideways ? x : y, length = sideways ? width : height;
             if (!holding && along < 0) { ComeBack(first, true); return true; }
             if (!holding && along >= length) { ComeBack(second, false); return true; }
@@ -384,7 +428,7 @@ static class MotoMouse
                 // It's asked less often while the mouse is on the laptop, so the wait starts at the crossing
                 DateTime since = lastPong > crossed ? lastPong : crossed;
                 if (onPhone && (phone == null || (DateTime.UtcNow - since).TotalSeconds > 1.5)) LetGo();
-                if (keyHandle != IntPtr.Zero && !typing) PostThreadMessage(mouseThread, KeysChanged, IntPtr.Zero, IntPtr.Zero);
+                if (WantsMouse() != (mouseHandle != IntPtr.Zero) || (keyHandle != IntPtr.Zero && !typing)) PostThreadMessage(mouseThread, Changed, IntPtr.Zero, IntPtr.Zero);
                 if (phone != null && (onPhone || ++turn % 6 == 0)) Send("ping");
             }
         }
@@ -397,18 +441,19 @@ static class MotoMouse
             try
             {
                 TcpClient client = listener.AcceptTcpClient();
-                StartThread(delegate { Serve(client); });
+                StartThread(delegate { Serve(client, false); });
             }
             catch (SocketException) { Thread.Sleep(500); }
         }
     }
 
-    static void Serve(TcpClient client)
+    static void Serve(TcpClient client, bool early)
     {
         Link link = null;
         try
         {
-            link = Link.Open(client);
+            KeepPrivate(client.Client);
+            link = Link.Open(client, early);
             if (link == null) return;
             Link old;
             lock (gate)
@@ -454,13 +499,14 @@ static class MotoMouse
         TcpClient client;
         NetworkStream stream;
 
-        public static Link Open(TcpClient client)
+        // "early" is when this program connected first, and the page is still to come
+        public static Link Open(TcpClient client, bool early)
         {
             client.NoDelay = true;
             Link link = new Link();
             link.client = client;
             link.stream = client.GetStream();
-            link.stream.ReadTimeout = 5000;
+            link.stream.ReadTimeout = early ? 20000 : 5000;
             link.stream.WriteTimeout = 2000;
             StringBuilder head = new StringBuilder();
             while (!head.ToString().EndsWith("\r\n\r\n"))
@@ -468,6 +514,7 @@ static class MotoMouse
                 int b = link.stream.ReadByte();
                 if (b < 0 || head.Length > 8000) return null;
                 head.Append((char)b);
+                link.stream.ReadTimeout = 5000;
             }
             string key = "", origin = "";
             foreach (string line in head.ToString().Split(new[] { "\r\n" }, StringSplitOptions.None))
@@ -538,92 +585,530 @@ static class MotoMouse
         public void Close() { client.Close(); }
     }
 
-    // ---------- The cable, and what the window says ----------
-    static void StatusLoop()
+    // ---------- Finding the phone: the cable first, then home Wi-Fi ----------
+    static class Phone
     {
-        string adb = FindAdb(), said = "";
-        bool started = false;
-        while (true)
+        public static volatile string Status = "Starting\u2026";
+        static string adb;
+        static volatile string via = "";    // how the phone was reached: "cable" or "Wi-Fi"
+        static volatile string prepared = "";        // the phone that's ready for Wi-Fi since it was plugged in
+        static string relayFor = "";
+        static volatile Process relay;      // the helper on the phone, for when it can't reach this laptop by itself
+        static DateTime lastWifi, lastCheck;
+
+        public static void Look()
         {
-            string say;
-            bool connected, off;
-            lock (gate) { connected = Ready(); off = paused; }
-            if (mouseProblem != null) say = mouseProblem;
-            else if (connected) say = off ? "Crossing is off. Press Ctrl+Alt+M to turn it back on." : "Ready! Move your mouse from one screen to the other.";
-            else if (adb == null)
+            bool started = false, was = false;
+            while (true)
             {
-                adb = FindAdb();
-                say = "Can't find adb. Put Google's \"platform-tools\" folder next to this program.";
+                bool connected, off, busy;
+                lock (gate) { connected = Ready(); off = paused; busy = onPhone; }
+                if (was && !connected) { via = ""; lastWifi = DateTime.MinValue; }
+                was = connected;
+                string say;
+                try
+                {
+                    if (problem != null) say = problem;
+                    else if (adb == null && (adb = FindAdb()) == null) say = "Can't find adb. Put Google's \"platform-tools\" folder next to Moto Mouse.";
+                    else if (off) say = "Off";
+                    else
+                    {
+                        if (!started) { Run(adb, "start-server", false); started = true; }
+                        say = connected ? null : Reach();
+                        // Also learns how it's connected when it already was, and moves back to the cable when that's plugged in
+                        if (connected && !busy && (DateTime.UtcNow - lastCheck).TotalSeconds > (via == "" ? 2 : 15) && via != "cable")
+                        {
+                            lastCheck = DateTime.UtcNow;
+                            if (via == "") Reach();
+                            else if (Devices().Exists(IsCable)) say = Reach(); // the page connects again in a few seconds
+                        }
+                        if (say == null) say = "Connected" + (via == "" ? "" : " by " + via);
+                    }
+                }
+                catch (Exception e) { say = "Something went wrong: " + e.Message; }
+                if (say != Status) Log(say);
+                Status = say;
+                Thread.Sleep(connected || off || problem != null ? 500 : 2000);
             }
-            else
+        }
+
+        // Each device adb knows, as {name, state}. Over Wi-Fi the name is its address
+        static List<string[]> Devices()
+        {
+            List<string[]> found = new List<string[]>();
+            foreach (string line in Run(adb, "devices", true).Split('\n'))
             {
-                if (!started) { Run(adb, "start-server", false); started = true; }
-                say = Cable(adb);
+                string[] parts = line.Trim().Split('\t');
+                if (parts.Length == 2) found.Add(parts);
             }
-            if (say != said) Console.WriteLine(DateTime.Now.ToString("h:mm tt  ", CultureInfo.InvariantCulture) + say);
-            said = say;
-            Thread.Sleep(connected || mouseProblem != null ? 500 : 2000);
+            return found;
+        }
+
+        static bool IsCable(string[] device) { return !device[0].Contains(":") && !device[0].Contains("._tcp") && device[1] == "device"; }
+
+        // Gets as far as it can, and says where things stand
+        static string Reach()
+        {
+            const string Allow = "Look at the Moto. Tick \"Always allow\" and tap Allow.";
+            string address = Settings.Get("address"), name = address + ":" + WifiPort;
+            List<string[]> devices = Devices();
+            List<string[]> cables = devices.FindAll(IsCable);
+            string[] wifi = devices.Find(delegate(string[] d) { return d[0] == name; });
+            if (cables.Count > 1) return "More than one Android device is plugged in. Unplug the others.";
+            if (cables.Count == 1)
+            {
+                string cable = cables[0][0];
+                if (wifi != null) Adb("disconnect " + name); // older phones get confused by having both
+                if (prepared != cable)
+                {
+                    prepared = cable;
+                    if (Prepare(cable)) return "Getting Wi-Fi ready\u2026"; // the phone's connection restarts
+                }
+                return Open(cable, "cable");
+            }
+            prepared = "";
+            if (devices.Exists(delegate(string[] d) { return d[1] == "unauthorized"; })) return Allow;
+            const string Cable = "Looking for the Moto. Plug it in and check that USB debugging is on.";
+            if (Settings.Is("nowifi"))
+            {
+                if (wifi != null)
+                {
+                    StopRelay();
+                    if (wifi[1] == "device") Adb("-s \"" + name + "\" usb"); // closes it on the phone too
+                    Adb("disconnect " + name);
+                }
+                return Cable;
+            }
+            if (address == "") return Cable;
+            if ((DateTime.UtcNow - lastWifi).TotalSeconds < 10 && wifi == null) return Status == "Off" || Status == "Starting\u2026" ? Cable : Status;
+            lastWifi = DateTime.UtcNow;
+            if (!AtHome()) return "Not on your home Wi-Fi. Plug the Moto in to use it here.";
+            if (wifi == null || wifi[1] != "device")
+            {
+                StopRelay();
+                if (wifi != null) Adb("disconnect " + name);
+                Adb("connect " + name);
+                wifi = Devices().Find(delegate(string[] d) { return d[0] == name; });
+            }
+            if (wifi != null && wifi[1] == "unauthorized") return Allow;
+            if (wifi == null || wifi[1] != "device") return "Can't find the Moto on Wi-Fi. If it restarted, plug it in once.";
+            return Open(name, "Wi-Fi");
+        }
+
+        static string Open(string name, string how)
+        {
+            string wait = "Found the Moto by " + how + ". Open the companion on it.";
+            Process running = relay;
+            if (running != null && relayFor == name && !running.HasExited) { via = how; return wait; }
+            StopRelay();
+            string answer = Adb("-s \"" + name + "\" reverse tcp:" + Port + " tcp:" + Port);
+            if (answer.Contains("error")) answer = StartRelay(name);
+            if (answer.Contains("error")) return "The Moto is on " + how + ", but the connection didn't work. Trying again\u2026";
+            via = how;
+            return wait;
+        }
+
+        // ---------- Wi-Fi ----------
+        // While it's plugged in: turns on debugging over Wi-Fi and remembers where the phone is. True if its connection restarts
+        static bool Prepare(string cable)
+        {
+            string on = "-s \"" + cable + "\" ";
+            string port = Adb(on + "shell getprop service.adb.tcp.port").Trim();
+            if (Settings.Is("nowifi"))
+            {
+                if (port != WifiPort.ToString()) return false;
+                Adb(on + "usb"); // closes it again
+                Thread.Sleep(1500);
+                return true;
+            }
+            string address = "";
+            string[] words = Adb(on + "shell ip -f inet addr show wlan0").Split(new[] { ' ', '\n', '\r', '\t' }, StringSplitOptions.RemoveEmptyEntries);
+            for (int i = 0; i + 1 < words.Length; i++) if (words[i] == "inet") address = words[i + 1].Split('/')[0];
+            IPAddress parsed;
+            if (!IPAddress.TryParse(address, out parsed)) { Log("The Moto isn't on Wi-Fi"); return false; }
+            List<string> routers = Routers(parsed);
+            if (routers.Count == 0) { Log("The Moto and the laptop aren't on the same Wi-Fi"); return false; }
+            List<string> homes = new List<string>(Settings.Get("home").Split(new[] { ',' }, StringSplitOptions.RemoveEmptyEntries));
+            foreach (string router in routers) if (!homes.Contains(router)) homes.Add(router);
+            Settings.Set("home", string.Join(",", homes.ToArray()));
+            Settings.Set("address", address);
+            if (port == WifiPort.ToString()) return false;
+            Adb(on + "tcpip " + WifiPort);
+            Thread.Sleep(1500);
+            return true;
+        }
+
+        // Somebody else's device could have the same address on another network, so it only looks at home
+        static bool AtHome()
+        {
+            string homes = "," + Settings.Get("home") + ",";
+            return Routers(null).Exists(delegate(string router) { return homes.Contains("," + router + ","); });
+        }
+
+        // The hardware address of each router this laptop uses, or only the ones on the same network as "near"
+        static List<string> Routers(IPAddress near)
+        {
+            List<string> found = new List<string>();
+            foreach (NetworkInterface net in NetworkInterface.GetAllNetworkInterfaces())
+            {
+                if (net.OperationalStatus != OperationalStatus.Up) continue;
+                IPInterfaceProperties about = net.GetIPProperties();
+                bool same = near == null;
+                foreach (UnicastIPAddressInformation mine in about.UnicastAddresses)
+                {
+                    if (same || mine.Address.AddressFamily != AddressFamily.InterNetwork || mine.IPv4Mask == null) continue;
+                    byte[] a = mine.Address.GetAddressBytes(), b = near.GetAddressBytes(), mask = mine.IPv4Mask.GetAddressBytes();
+                    if (b.Length != 4 || mask[0] == 0) continue;
+                    same = true;
+                    for (int i = 0; i < 4; i++) if ((a[i] & mask[i]) != (b[i] & mask[i])) same = false;
+                }
+                if (!same) continue;
+                foreach (GatewayIPAddressInformation gateway in about.GatewayAddresses)
+                {
+                    byte[] ip = gateway.Address.GetAddressBytes(), mac = new byte[6];
+                    int length = 6;
+                    if (ip.Length != 4 || gateway.Address.Equals(IPAddress.Any)) continue;
+                    if (SendARP(BitConverter.ToInt32(ip, 0), 0, mac, ref length) == 0 && length == 6) found.Add(BitConverter.ToString(mac));
+                }
+            }
+            return found;
+        }
+
+        // ---------- The helper on the phone ----------
+        static string StartRelay(string name)
+        {
+            string file = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "phone-relay.jar"), on = "-s \"" + name + "\" ";
+            const string There = "/data/local/tmp/moto-mouse.jar";
+            if (!File.Exists(file)) return "error: phone-relay.jar is missing";
+            string answer = Adb(on + "push \"" + file + "\" " + There);
+            if (answer.Contains("error")) return answer;
+            answer = Adb(on + "forward tcp:" + RelayPort + " tcp:" + RelayPort);
+            if (answer.Contains("error")) return answer;
+            Process process = new Process();
+            process.StartInfo = new ProcessStartInfo(adb, on + "shell \"CLASSPATH=" + There + " app_process /system/bin PhoneRelay\"");
+            process.StartInfo.UseShellExecute = false;
+            process.StartInfo.CreateNoWindow = true;
+            process.StartInfo.RedirectStandardInput = process.StartInfo.RedirectStandardOutput = process.StartInfo.RedirectStandardError = true;
+            ManualResetEvent ready = new ManualResetEvent(false);
+            DataReceivedEventHandler heard = delegate(object sender, DataReceivedEventArgs e)
+            {
+                if (e.Data == null) return;
+                Log("Phone helper: " + e.Data);
+                if (e.Data.Trim() == "ready") ready.Set();
+            };
+            process.OutputDataReceived += heard;
+            process.ErrorDataReceived += heard;
+            process.Start();
+            process.BeginOutputReadLine();
+            process.BeginErrorReadLine();
+            for (int i = 0; i < 80 && !process.HasExited; i++)
+            {
+                if (!ready.WaitOne(100)) continue;
+                relayFor = name;
+                relay = process;
+                return "";
+            }
+            End(process);
+            return "error: the phone helper didn't start";
+        }
+
+        static void StopRelay()
+        {
+            Process process = relay;
+            relay = null;
+            if (process != null) End(process);
+        }
+
+        static void End(Process process)
+        {
+            try { process.StandardInput.Close(); } catch (Exception) { } // the helper stops when this closes
+            try { if (!process.WaitForExit(1000)) process.Kill(); } catch (Exception) { }
+        }
+
+        // With the helper, this program connects first and waits for the page to come through
+        public static void Dial()
+        {
+            while (true)
+            {
+                Process process = relay;
+                try
+                {
+                    if (process != null && !process.HasExited)
+                    {
+                        TcpClient client = new TcpClient();
+                        client.Connect(IPAddress.Loopback, RelayPort);
+                        Serve(client, true);
+                    }
+                }
+                catch (Exception) { }
+                Thread.Sleep(300);
+            }
+        }
+
+        // The Wi-Fi setting changed, so the phone needs preparing again
+        public static void Again() { prepared = ""; via = ""; lastWifi = DateTime.MinValue; }
+
+        public static void Stop()
+        {
+            lock (gate) LetGo();
+            StopRelay();
+            if (adb != null) Run(adb, "kill-server", false);
+        }
+
+        public static void CloseLeftovers()
+        {
+            string file = FindAdb();
+            if (file == null) return;
+            Log("Port " + Port + " was still in use, so adb is being restarted");
+            Run(file, "kill-server", true);
+            foreach (Process process in Process.GetProcessesByName("adb"))
+            {
+                // Only the copy that belongs to Moto Mouse
+                try { if (string.Equals(process.MainModule.FileName, file, StringComparison.OrdinalIgnoreCase)) process.Kill(); }
+                catch (Exception) { }
+            }
+        }
+
+        static string FindAdb()
+        {
+            string here = AppDomain.CurrentDomain.BaseDirectory;
+            List<string> places = new List<string>();
+            places.Add(Path.Combine(here, "platform-tools"));
+            places.Add(Path.Combine(here, "platform-tools", "platform-tools")); // unzipped into a folder of the same name
+            places.Add(Path.Combine(here, "platform-tools-latest-windows", "platform-tools"));
+            places.Add(here);
+            places.Add(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Android", "Sdk", "platform-tools"));
+            foreach (string place in places) if (File.Exists(Path.Combine(place, "adb.exe"))) return Path.Combine(place, "adb.exe");
+            return null;
+        }
+
+        static string Adb(string arguments)
+        {
+            string answer = Run(adb, arguments, true);
+            if (answer.Contains("error") || answer.Contains("failed")) Log("adb " + arguments + ": " + answer.Trim());
+            return answer;
+        }
+
+        // Runs adb and gives back what it said, starting with "error" if it didn't work
+        static string Run(string file, string arguments, bool read)
+        {
+            StringBuilder text = new StringBuilder();
+            try
+            {
+                using (Process process = new Process())
+               
+                {
+                    process.StartInfo = new ProcessStartInfo(file, arguments);
+                    process.StartInfo.UseShellExecute = false;
+                    process.StartInfo.CreateNoWindow = true;
+                    process.StartInfo.RedirectStandardOutput = process.StartInfo.RedirectStandardError = read;
+                    DataReceivedEventHandler add = delegate(object sender, DataReceivedEventArgs e) { if (e.Data != null) lock (text) text.Append(e.Data).Append('\n'); };
+                    process.OutputDataReceived += add;
+                    process.ErrorDataReceived += add;
+                    process.Start();
+                    if (read) { process.BeginOutputReadLine(); process.BeginErrorReadLine(); }
+                    // adb can leave a helper running that keeps the output open, so this never waits for the end of it
+                    if (!process.WaitForExit(15000)) { process.Kill(); return "error: adb didn't answer"; }
+                    if (read) Thread.Sleep(150);
+                }
+            }
+            catch (Exception e) { return "error: " + e.Message; }
+            lock (text) return text.ToString();
         }
     }
 
-    static string FindAdb()
+    // ---------- Settings, and what happened since it started ----------
+    static class Settings
     {
-        string here = AppDomain.CurrentDomain.BaseDirectory;
-        List<string> places = new List<string>();
-        places.Add(Path.Combine(here, "platform-tools"));
-        places.Add(Path.Combine(here, "platform-tools", "platform-tools")); // unzipped into a folder of the same name
-        places.Add(Path.Combine(here, "platform-tools-latest-windows", "platform-tools"));
-        places.Add(here);
-        places.Add(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Android", "Sdk", "platform-tools"));
-        foreach (string place in places) if (File.Exists(Path.Combine(place, "adb.exe"))) return Path.Combine(place, "adb.exe");
-        return null;
-    }
+        static readonly string folder = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "MotoMouse");
+        static readonly Dictionary<string, string> values = new Dictionary<string, string>();
+        public static double Speed = 1;
+        public static string LogFile { get { return Path.Combine(folder, "log.txt"); } }
 
-    // Lets the phone reach this program through the cable, and says what's missing
-    static string Cable(string adb)
-    {
-        string list = Run(adb, "devices", true);
-        List<string> ready = new List<string>();
-        bool ask = false;
-        foreach (string line in list.Split('\n'))
+        public static void Load()
         {
-            string[] parts = line.Trim().Split('\t');
-            if (parts.Length != 2) continue;
-            if (parts[1] == "device") ready.Add(parts[0]);
-            if (parts[1] == "unauthorized") ask = true;
-        }
-        if (ready.Count > 1) return "More than one Android device is plugged in. Unplug the others.";
-        if (ready.Count == 0) return ask ? "Look at the Moto and tap Allow for USB debugging." : "Waiting for the Moto. Plug it in and check that USB debugging is on.";
-        string port = "tcp:" + Port;
-        string answer = Run(adb, "-s \"" + ready[0] + "\" reverse " + port + " " + port, true);
-        if (answer.Contains("error")) return "The Moto is plugged in, but the cable connection didn't work: " + answer.Trim();
-        return "The Moto is plugged in. Now open the companion on it, and set Settings > Laptop mouse to On.";
-    }
-
-    static string Run(string file, string arguments, bool read)
-    {
-        StringBuilder text = new StringBuilder();
-        try
-        {
-            using (Process process = new Process())
-           
+            try
             {
-                process.StartInfo = new ProcessStartInfo(file, arguments);
-                process.StartInfo.UseShellExecute = false;
-                process.StartInfo.CreateNoWindow = true;
-                process.StartInfo.RedirectStandardOutput = process.StartInfo.RedirectStandardError = read;
-                DataReceivedEventHandler add = delegate(object sender, DataReceivedEventArgs e) { if (e.Data != null) lock (text) text.Append(e.Data).Append('\n'); };
-                process.OutputDataReceived += add;
-                process.ErrorDataReceived += add;
-                process.Start();
-                if (read) { process.BeginOutputReadLine(); process.BeginErrorReadLine(); }
-                // adb can leave a helper running that keeps the output open, so this never waits for the end of it
-                if (!process.WaitForExit(15000)) { process.Kill(); return "error: adb didn't answer"; }
-                if (read) Thread.Sleep(150);
+                Directory.CreateDirectory(folder);
+                File.WriteAllText(LogFile, "");
+                foreach (string line in File.ReadAllLines(Path.Combine(folder, "settings.txt")))
+                {
+                    int at = line.IndexOf('=');
+                    if (at > 0) values[line.Substring(0, at)] = line.Substring(at + 1);
+                }
+            }
+            catch (IOException) { } // the first time, there's no file yet
+            double saved;
+            if (double.TryParse(Get("speed"), NumberStyles.Float, CultureInfo.InvariantCulture, out saved) && saved >= 0.1 && saved <= 10) Speed = saved;
+        }
+
+        public static string Get(string name)
+        {
+            string value;
+            lock (values) return values.TryGetValue(name, out value) ? value : "";
+        }
+
+        public static bool Is(string name) { return Get(name) == "yes"; }
+
+        public static void Set(string name, string value)
+        {
+            lock (values)
+            {
+                values[name] = value;
+                List<string> lines = new List<string>();
+                foreach (KeyValuePair<string, string> pair in values) lines.Add(pair.Key + "=" + pair.Value);
+                try { File.WriteAllLines(Path.Combine(folder, "settings.txt"), lines.ToArray()); }
+                catch (Exception) { } // it still works until it's closed
             }
         }
-        catch (Exception e) { return "error: " + e.Message; }
-        lock (text) return text.ToString();
+    }
+
+    static readonly object logGate = new object();
+    static string logged = "";
+
+    static void Log(string text)
+    {
+        lock (logGate)
+        {
+            if (text == logged) return;
+            logged = text;
+            try
+            {
+                FileInfo file = new FileInfo(Settings.LogFile);
+                if (file.Exists && file.Length > 200000) file.Delete();
+                File.AppendAllText(Settings.LogFile, DateTime.Now.ToString("MMM d h:mm:ss tt  ", CultureInfo.InvariantCulture) + text + "\r\n");
+            }
+            catch (Exception) { }
+        }
+    }
+
+    // ---------- The icon by the clock ----------
+    static class Tray
+    {
+        const string RunKey = @"Software\Microsoft\Windows\CurrentVersion\Run";
+        static NotifyIcon icon;
+        static ToolStripMenuItem status, onOff, wifi, startup, speeds;
+        static Icon[] pictures;
+        static string told = "";
+
+        public static void Run()
+        {
+            pictures = new[] { Picture(Color.FromArgb(99, 102, 241), false), Picture(Color.FromArgb(217, 119, 6), false), Picture(Color.FromArgb(100, 116, 139), true) };
+            status = new ToolStripMenuItem("Starting\u2026");
+            status.Enabled = false;
+            onOff = Item("On", delegate { TurnOnOrOff(); Show(); });
+            onOff.ShortcutKeyDisplayString = "Ctrl+Alt+M";
+            speeds = new ToolStripMenuItem("Pointer speed");
+            AddSpeed("Slow", 0.5);
+            AddSpeed("Normal", 1);
+            AddSpeed("Fast", 1.5);
+            AddSpeed("Fastest", 2);
+            wifi = Item("Use Wi-Fi when it's unplugged", delegate { Settings.Set("nowifi", Settings.Is("nowifi") ? "" : "yes"); Phone.Again(); Show(); });
+            startup = Item("Start with Windows", delegate { SetStartup(!StartsWithWindows()); Show(); });
+            ContextMenuStrip menu = new ContextMenuStrip();
+            menu.Items.AddRange(new ToolStripItem[] { status, new ToolStripSeparator(), onOff, speeds, wifi, startup, new ToolStripSeparator(),
+                Item("Show details", delegate { try { Process.Start("notepad.exe", "\"" + Settings.LogFile + "\""); } catch (Exception) { } }),
+                Item("Quit", delegate { icon.Visible = false; Application.Exit(); }) });
+            menu.Opening += delegate { Show(); };
+
+            icon = new NotifyIcon();
+            icon.ContextMenuStrip = menu;
+            icon.MouseClick += delegate(object sender, MouseEventArgs e) { if (e.Button == MouseButtons.Left && problem == null) { TurnOnOrOff(); Show(); } };
+            Show();
+            icon.Visible = true;
+            if (StartsWithWindows()) SetStartup(true); // in case the folder moved
+            if (!Settings.Is("welcomed"))
+            {
+                Settings.Set("welcomed", "yes");
+                icon.ShowBalloonTip(8000, "Moto Mouse is here now", "Click this icon to turn it on or off. Right-click it for more.", ToolTipIcon.None);
+            }
+            System.Windows.Forms.Timer timer = new System.Windows.Forms.Timer();
+            timer.Interval = 500;
+            timer.Tick += delegate { Show(); };
+            timer.Start();
+            Application.Run();
+        }
+
+        static ToolStripMenuItem Item(string text, EventHandler click)
+        {
+            ToolStripMenuItem item = new ToolStripMenuItem(text);
+            item.Click += click;
+            return item;
+        }
+
+        static void AddSpeed(string text, double value)
+        {
+            ToolStripMenuItem item = Item(text, delegate
+            {
+                Settings.Speed = value;
+                Settings.Set("speed", value.ToString(CultureInfo.InvariantCulture));
+                Show();
+            });
+            item.Tag = value;
+            speeds.DropDownItems.Add(item);
+        }
+
+        static void Show()
+        {
+            bool off, connected;
+            lock (gate) { off = paused; connected = Ready(); }
+            string text = problem ?? (off ? "Off" : Phone.Status == "Off" ? "One moment\u2026" : Phone.Status);
+            Icon picture = pictures[off || problem != null ? 2 : connected ? 0 : 1];
+            if (icon.Icon != picture) icon.Icon = picture;
+            string tip = "Moto Mouse: " + (off && problem == null ? "Off. Click to turn on" : text);
+            if (tip.Length > 63) tip = tip.Substring(0, 62) + "\u2026"; // the most Windows allows
+            if (icon.Text != tip) icon.Text = tip;
+            if (status.Text != text) status.Text = text;
+            onOff.Checked = !off;
+            wifi.Checked = !Settings.Is("nowifi");
+            startup.Checked = StartsWithWindows();
+            foreach (ToolStripMenuItem item in speeds.DropDownItems) item.Checked = (double)item.Tag == Settings.Speed;
+            // Without a window, this is how it asks for help. Once each time
+            bool help = problem != null || text.StartsWith("Can't find adb") || text.StartsWith("Look at the Moto");
+            if (help && told != text && icon.Visible) icon.ShowBalloonTip(10000, "Moto Mouse needs you", text, ToolTipIcon.None);
+            told = help ? text : "";
+        }
+
+        static bool StartsWithWindows()
+        {
+            using (RegistryKey key = Registry.CurrentUser.OpenSubKey(RunKey)) return key != null && key.GetValue("MotoMouse") != null;
+        }
+
+        static void SetStartup(bool on)
+        {
+            using (RegistryKey key = Registry.CurrentUser.CreateSubKey(RunKey))
+            {
+                if (on) key.SetValue("MotoMouse", "\"" + Application.ExecutablePath + "\"");
+                else key.DeleteValue("MotoMouse", false);
+            }
+        }
+
+        // A mouse arrow on a rounded square: blue when connected, orange while looking, gray and crossed out when off
+        static Icon Picture(Color color, bool crossed)
+        {
+            using (Bitmap picture = new Bitmap(32, 32))
+            {
+                using (Graphics g = Graphics.FromImage(picture))
+                using (GraphicsPath square = new GraphicsPath())
+                using (Brush fill = new SolidBrush(color))
+                {
+                    g.SmoothingMode = SmoothingMode.AntiAlias;
+                    square.AddArc(1, 1, 12, 12, 180, 90);
+                    square.AddArc(18, 1, 12, 12, 270, 90);
+                    square.AddArc(18, 18, 12, 12, 0, 90);
+                    square.AddArc(1, 18, 12, 12, 90, 90);
+                    square.CloseFigure();
+                    g.FillPath(fill, square);
+                    g.FillPolygon(Brushes.White, new[] { new PointF(10, 5), new PointF(10, 24), new PointF(14.5f, 20), new PointF(18, 27), new PointF(21.5f, 25.5f), new PointF(18, 18.5f), new PointF(24, 18) });
+                    if (crossed)
+                    {
+                        using (Pen gap = new Pen(color, 7)) g.DrawLine(gap, 5, 27, 27, 5);
+                        using (Pen line = new Pen(Color.White, 3)) g.DrawLine(line, 6, 26, 26, 6);
+                    }
+                }
+                return Icon.FromHandle(picture.GetHicon()); // kept until the program ends
+            }
+        }
     }
 
     // ---------- Windows ----------
@@ -658,9 +1143,12 @@ static class MotoMouse
     [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr window, IntPtr process);
     [DllImport("user32.dll")] static extern IntPtr GetKeyboardLayout(uint thread);
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int ToUnicodeEx(uint key, uint scan, byte[] state, StringBuilder text, int size, uint flags, IntPtr layout);
+    [DllImport("iphlpapi.dll")] static extern int SendARP(int address, int source, byte[] mac, ref int length);
+    [DllImport("kernel32.dll")] static extern bool SetHandleInformation(IntPtr handle, uint which, uint value);
     [DllImport("kernel32.dll")] static extern uint GetCurrentThreadId();
     [DllImport("user32.dll")] static extern IntPtr CallNextHookEx(IntPtr hook, int code, IntPtr message, IntPtr info);
     [DllImport("user32.dll")] static extern int GetMessage(out MSG msg, IntPtr window, uint from, uint to);
+    [DllImport("user32.dll")] static extern bool PeekMessage(out MSG msg, IntPtr window, uint from, uint to, uint remove);
     [DllImport("user32.dll")] static extern bool RegisterHotKey(IntPtr window, int id, uint modifiers, uint key);
     [DllImport("user32.dll")] static extern short GetAsyncKeyState(int key);
     [DllImport("user32.dll")] static extern bool GetCursorPos(out POINT point);
