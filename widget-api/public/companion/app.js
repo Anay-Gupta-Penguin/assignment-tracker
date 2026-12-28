@@ -59,6 +59,7 @@ let offline = false;
 let addKind = "task"; // what the Add screen adds: "task" or "event"
 let draft = null; // the event being edited, or {date} for a new one
 let settingsOpen = false;
+let dueFrom = 0; // the first assignment on this page of the Due screen
 let deleting = null; // event id after the first tap on Delete
 const NOT_LINKED = "This phone isn't linked yet.";
 let unlinking = false; // true after the first tap on Unlink
@@ -285,15 +286,14 @@ function taskRow(t) {
   }
   const d = daysLeft(t.due);
   const open = openId === t.id;
-  const more = [t.type, t.eta, t.due && "Due " + longDate(t.due), t.notes].filter(Boolean).join("\n");
-  return el("div", { class: "item task", color: courseColor(t.course) },
+  const more = [t.status, t.type, t.eta, t.due && "Due " + longDate(t.due), t.notes].filter(Boolean).join("\n");
+  return el("div", { class: "item task" + (open ? " opened" : ""), color: courseColor(t.course) },
     el("button", { class: "check", type: "button", "aria-label": "Mark " + t.title + " done", onclick: () => finish(t) }),
     el("button", { class: "open", type: "button", "data-focus": t.id, "aria-expanded": String(open), onclick: () => {
       openId = open ? null : t.id;
       render();
     } },
-      el("div", { class: "title" }, t.title),
-      el("div", { class: "meta" }, t.course + (t.status === "In Progress" ? ", in progress" : "")),
+      el("div", { class: "title" }, t.title, " ", el("small", {}, t.course)),
       open && el("div", { class: "meta" }, more)),
     el("div", { class: "when" + (d !== null && d < 0 ? " late" : d === 0 ? " today" : "") }, dueText(t.due)));
 }
@@ -302,14 +302,14 @@ function eventRow(ev) {
   const short = (iso) => asDate(iso).toLocaleDateString("en-US", { month: "short", day: "numeric" });
   const open = Boolean(ev.id) && openId === ev.id;
   const days = ev.end_date ? short(ev.date) + " – " + short(ev.end_date) : "";
-  return el("div", { class: "item event" },
+  return el("div", { class: "item event" + (open ? " opened" : "") },
     el("button", { class: "open", type: "button", "data-focus": ev.id, "aria-expanded": String(open), onclick: () => {
       openId = open || !ev.id ? null : ev.id;
       deleting = null;
       render();
     } },
       el("div", { class: "title" }, ev.title),
-      (days || ev.notes) && el("div", { class: "meta" }, [days, ev.notes].filter(Boolean).join("\n"))),
+      open && (days || ev.notes) && el("div", { class: "meta" }, [days, ev.notes].filter(Boolean).join("\n"))),
     el("div", { class: "when" }, ev.start ? [ev.start, ev.end].filter(Boolean).join(" – ") : "All day"),
     open && el("div", { class: "actions" },
       el("button", { class: "btn", type: "button", onclick: () => openAdd("event", ev) }, "Edit"),
@@ -322,6 +322,38 @@ function eventRow(ev) {
         deleting = openId = null;
         change("event_delete", { id: ev.id });
       } }, deleting === ev.id ? "Tap again to delete" : "Delete")));
+}
+
+// Shows as many rows as this screen has room for, so nobody has to scroll. A button leads to the rest
+const MOST_ROWS = 40;
+const moreButton = (onclick) => el("button", { class: "btn more", type: "button", "data-focus": "more", hidden: true, onclick });
+
+function fit(screen) {
+  // A course name that would be cut off is left out. The color still shows it, and so does opening the row
+  const cut = Array.from(screen.querySelectorAll(".item:not(.opened) .title")).filter((n) => n.scrollWidth > n.clientWidth);
+  for (const title of cut) {
+    const course = title.querySelector("small");
+    if (course) course.hidden = true;
+  }
+  const more = screen.querySelector(".more");
+  if (!more) return;
+  const rows = Array.from(screen.querySelectorAll(".item"));
+  const extra = +more.dataset.extra || 0;
+  let shown = rows.length;
+  const update = () => {
+    const left = rows.length - shown + extra;
+    more.hidden = !left && !more.dataset.last;
+    more.textContent = left ? left + " more" : more.dataset.last || "";
+    more.dataset.shown = shown;
+  };
+  update();
+  while (screen.scrollHeight > screen.clientHeight && shown > 1 && !rows[shown - 1].classList.contains("opened")) {
+    shown--;
+    rows[shown].hidden = true;
+    const section = rows[shown].closest("section");
+    section.hidden = !section.querySelector(".item:not([hidden])");
+    update();
+  }
 }
 
 const group = (name, rows) => rows.length ? el("section", {}, el("h2", {}, name), ...rows) : null;
@@ -385,13 +417,20 @@ function renderToday() {
   const dueToday = open.filter((t) => daysLeft(t.due) === 0).length;
   const school = schoolNow();
   const soon = list.filter((t) => t.due && daysLeft(t.due) <= 1);
-  const later = list.filter((t) => t.due && daysLeft(t.due) > 1).slice(0, Math.max(0, 5 - soon.length));
+  const later = list.filter((t) => t.due && daysLeft(t.due) > 1);
+  const undated = list.filter((t) => !t.due);
   const events = eventsOn(today());
   const summary = [late && late + " late", dueToday && dueToday + " due today"].filter(Boolean).join(", ");
+  const rows = soon.concat(later);
+  const shown = rows.slice(0, MOST_ROWS);
+  const more = moreButton(() => go("due"));
+  more.dataset.extra = rows.length - shown.length + undated.length;
   return el("div", { class: "split" },
     el("div", { class: "face" },
-      el("div", { class: "clock" }, clockText(now.getHours() * 60 + now.getMinutes())),
-      el("div", { class: "date" }, el("span", {}, longDate(today())), school.day && el("span", { class: "pill" }, school.day)),
+      el("div", { class: "top" },
+        el("div", { class: "clock" }, clockText(now.getHours() * 60 + now.getMinutes())),
+        el("div", { class: "date" }, el("div", {}, now.toLocaleDateString("en-US", { weekday: "long" })), el("div", {}, now.toLocaleDateString("en-US", { month: "short", day: "numeric" })))),
+      school.day && el("div", { class: "pill" }, school.day),
       school.name && el("div", { class: "period" },
         el("div", { class: "class" }, school.name),
         school.part && el("div", { class: "bar", part: school.part }),
@@ -399,32 +438,37 @@ function renderToday() {
     el("div", {},
       weekStrip(open),
       group("Today's events", events.map(eventRow)),
-      soon.length > 0 && group(summary || "Due tomorrow", soon.map(taskRow)),
-      later.length > 0 && group("Coming up", later.map(taskRow)),
-      !soon.length && !later.length && el("section", {}, el("h2", {}, "Nothing due"), el("p", { class: "none" }, "You're all caught up.")),
+      group(summary || "Due tomorrow", shown.slice(0, soon.length).map(taskRow)),
+      group("Coming up", shown.slice(soon.length).map(taskRow)),
+      more,
+      !rows.length && !undated.length && el("section", {}, el("h2", {}, "Nothing due"), el("p", { class: "none" }, "You're all caught up.")),
       renderFoot()));
 }
 
 function renderFoot() {
   const at = new Date(data.at).toLocaleString("en-US", isoOf(new Date(data.at)) === today() ? { hour: "numeric", minute: "2-digit" } : { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
   const waiting = queue.length ? " " + queue.length + (queue.length === 1 ? " change is" : " changes are") + " waiting to be saved." : "";
-  const setting = (key, onclick, text) => el("button", { class: "btn", type: "button", "data-focus": key, onclick }, text);
   return el("div", { class: "foot" },
-    el("p", {}, (offline ? "Can't connect. Showing what was saved " : "Updated ") + at + "." + (offline ? waiting : "")),
-    setting("refresh", sync, "Refresh"),
-    el("button", { class: "btn", type: "button", "data-focus": "settings", "aria-expanded": String(settingsOpen), onclick: () => {
-      settingsOpen = !settingsOpen;
+    el("p", {}, (offline ? "Can't connect. Showing " : "Updated ") + at + "." + (offline ? waiting : "")),
+    el("button", { class: "btn", type: "button", "data-focus": "refresh", onclick: sync }, "Refresh"),
+    el("button", { class: "btn", type: "button", "data-focus": "settings", onclick: () => {
+      settingsOpen = true;
       render();
-      if (settingsOpen) document.querySelector(".foot").lastChild.scrollIntoView({ block: "end" });
-    } }, settingsOpen ? "Close settings" : "Settings"),
-    settingsOpen && "wakeLock" in navigator && setting("awake", () => {
+    } }, "Settings"));
+}
+
+function renderSettings() {
+  const setting = (key, onclick, text) => el("button", { class: "btn", type: "button", "data-focus": key, onclick }, text);
+  return el("div", { class: "settings" }, el("h1", {}, "Settings"),
+    "wakeLock" in navigator && setting("awake", () => {
       store.set("awake", !store.get("awake", false));
       keepAwake();
       render();
     }, "Screen on: " + (store.get("awake", false) ? "Yes" : "No")),
-    settingsOpen && el("a", { class: "btn", href: TRACKER, target: "_blank", rel: "noopener" }, "Full tracker"),
-    settingsOpen && setting("unlink", unlink, unlinking ? "Tap again to unlink" : "Unlink phone"),
-    settingsOpen && el("p", {}, "Signed in as " + data.account + ". Unlink if this isn't your phone."));
+    el("a", { class: "btn", href: TRACKER, target: "_blank", rel: "noopener" }, "Full tracker"),
+    setting("unlink", unlink, unlinking ? "Tap again to unlink" : "Unlink phone"),
+    el("p", {}, "Signed in as " + data.account + ". Unlink if this isn't your phone."),
+    el("button", { class: "btn main", type: "button", onclick: () => go("today") }, "Done"));
 }
 
 async function unlink() {
@@ -473,8 +517,20 @@ const GROUPS = [
 
 function renderDue() {
   const list = tasks();
-  return el("div", {}, el("h1", {}, "Due"),
-    ...GROUPS.map(([name, test]) => group(name, list.filter((t) => test(daysLeft(t.due))).map(taskRow))),
+  if (dueFrom >= list.length) dueFrom = 0;
+  const page = list.slice(dueFrom, dueFrom + MOST_ROWS);
+  const more = moreButton(() => {
+    const next = dueFrom + +more.dataset.shown;
+    dueFrom = next < list.length ? next : 0;
+    openId = null;
+    render();
+    document.getElementById("screen").scrollTop = 0;
+  });
+  more.dataset.extra = list.length - dueFrom - page.length;
+  if (dueFrom) more.dataset.last = "Back to the start";
+  return el("div", {},
+    ...GROUPS.map(([name, test]) => group(name, page.filter((t) => test(daysLeft(t.due))).map(taskRow))),
+    more,
     !list.length && el("section", {}, el("p", { class: "none" }, "You're all caught up.")));
 }
 
@@ -649,7 +705,8 @@ function render() {
   const focus = document.activeElement && document.activeElement.dataset ? document.activeElement.dataset.focus : null;
   const top = screen.scrollTop;
   screen.textContent = "";
-  screen.append(data ? { today: renderToday, due: renderDue, calendar: renderCalendar, add: renderAdd }[tab]() : renderSetup());
+  screen.append(data ? { today: settingsOpen ? renderSettings : renderToday, due: renderDue, calendar: renderCalendar, add: renderAdd }[tab]() : renderSetup());
+  fit(screen);
   screen.scrollTop = top;
   for (const b of document.querySelectorAll("#tabs button")) {
     if (b.dataset.tab === tab) b.setAttribute("aria-current", "page");
@@ -663,6 +720,8 @@ function go(to) {
   tab = to;
   formOpen = false;
   openId = deleting = null;
+  settingsOpen = false;
+  dueFrom = 0;
   render();
   document.getElementById("screen").scrollTop = 0;
 }
@@ -715,6 +774,8 @@ document.addEventListener("visibilitychange", () => {
   }
 });
 window.addEventListener("online", sync);
+window.addEventListener("resize", render);
+if (document.fonts) document.fonts.ready.then(render); // the final font can change what fits
 
 let lastTouch = Date.now();
 for (const type of ["pointerdown", "keydown", "input"]) document.addEventListener(type, () => (lastTouch = Date.now()), true);
@@ -727,7 +788,7 @@ setInterval(() => {
   shownMinute = minute;
   // Left alone for a few minutes, it goes back to the clock, unless something is half typed
   const typed = tab === "add" && Array.from(document.querySelectorAll("form input[type=text]")).some((n) => n.value);
-  if (data && tab !== "today" && !typed && now - lastTouch > IDLE_MINUTES * 60000) go("today");
+  if (data && (tab !== "today" || settingsOpen || openId) && !typed && now - lastTouch > IDLE_MINUTES * 60000) go("today");
   else if (tab !== "add") render();
   // Rests overnight, so the database can too
   const awakeHours = now.getHours() >= 6 && now.getHours() < 23;

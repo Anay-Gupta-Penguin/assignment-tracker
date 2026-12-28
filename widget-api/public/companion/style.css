@@ -27,45 +27,50 @@ button, input, select { font: inherit; color: inherit; }
 
 /* The same switcher as the tracker's tabs */
 #tabs, .kinds { display: grid; gap: 5px; background: var(--card); border: 1.5px solid var(--line); border-radius: 14px; padding: 5px; }
-#tabs { grid-template-columns: repeat(4, 1fr); margin: 8px 12px calc(10px + env(safe-area-inset-bottom)); }
-#tabs button, .kinds button { min-height: 50px; padding: 0; border: 0; border-radius: 10px; background: none; color: var(--soft); font-weight: 700; }
+#tabs { grid-template-columns: repeat(4, 1fr); margin: 6px 12px calc(8px + env(safe-area-inset-bottom)); }
+#tabs button, .kinds button { min-height: 44px; padding: 0; border: 0; border-radius: 10px; background: none; color: var(--soft); font-weight: 700; }
 #tabs button[aria-current], .kinds button[aria-pressed="true"] { background: var(--accent); color: var(--on-accent); }
 
-/* "12:57" is about 2.4 times as wide as its font size */
-.face { padding: 12px 16px 6px; }
-.clock { font-size: min(38vw, 34vh); font-weight: 800; line-height: .84; letter-spacing: -.035em; font-variant-numeric: tabular-nums; white-space: nowrap; padding: .05em 0 .1em; margin-left: -.02em; }
-.date { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; column-gap: 12px; font-size: 1.3rem; font-weight: 700; }
-.pill { background: var(--accent); color: var(--on-accent); border-radius: 7px; padding: 3px 11px; font-size: 1rem; font-weight: 800; }
-.period { background: var(--accent-soft); border: 1.5px solid var(--accent-line); border-radius: 14px; padding: 12px 16px 13px; margin-top: 14px; }
+/* "12:57" is about 2.4 times as wide as its font size, and the date sits beside it */
+.face { padding: 10px 16px 2px; }
+.top { display: grid; grid-template-columns: auto minmax(0, 1fr); align-items: center; column-gap: 12px; }
+.clock { font-size: min(26.5vw, 24vh); font-weight: 800; line-height: .84; letter-spacing: -.035em; font-variant-numeric: tabular-nums; white-space: nowrap; padding: .03em 0 .08em; margin-left: -.02em; }
+.date { font-size: min(4.9vw, 1.7rem); font-weight: 700; line-height: 1.25; text-align: right; }
+.pill { justify-self: start; display: table; background: var(--accent); color: var(--on-accent); border-radius: 7px; padding: 2px 10px; margin-top: 5px; font-size: .95rem; font-weight: 800; }
+.period { background: var(--accent-soft); border: 1.5px solid var(--accent-line); border-radius: 14px; padding: 8px 14px 9px; margin-top: 8px; }
 .period p { color: var(--soft); font-weight: 600; }
-.class { font-size: 1.65rem; font-weight: 800; line-height: 1.1; overflow-wrap: anywhere; }
-.bar { height: 10px; border-radius: 5px; background: var(--track); margin: 10px 0 8px; overflow: hidden; }
+.class { font-size: 1.35rem; font-weight: 800; line-height: 1.1; overflow-wrap: anywhere; }
+.bar { height: 10px; border-radius: 5px; background: var(--track); margin: 6px 0 4px; overflow: hidden; }
 .bar::before { content: ""; display: block; height: 100%; width: var(--part); border-radius: 5px; background: var(--readable); }
 
 .block { display: block; width: 100%; height: 7px; border-radius: 4px; background: var(--color); }
 .block.event { background: var(--readable); }
-.week { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 4px; background: var(--card); border: 1.5px solid var(--line); border-radius: 14px; padding: 6px; margin: 10px 16px 4px; }
-.week-day { border: 0; border-radius: 9px; background: none; padding: 6px 5px; display: grid; justify-items: center; color: var(--muted); font-size: .88rem; font-weight: 700; line-height: 1.2; }
-.week-day b { font-size: 1.35rem; font-weight: 800; line-height: 1.15; color: var(--text); }
+.week { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 4px; background: var(--card); border: 1.5px solid var(--line); border-radius: 14px; padding: 4px; margin: 8px 16px 0; }
+.week-day { border: 0; border-radius: 9px; background: none; padding: 4px 5px; display: grid; justify-items: center; color: var(--muted); font-size: .88rem; font-weight: 700; line-height: 1.2; }
+.week-day b { font-size: 1.2rem; font-weight: 800; line-height: 1.15; color: var(--text); }
 .week-day.is-today { background: var(--accent-soft); }
 .blocks { width: 100%; height: var(--part); display: grid; row-gap: 3px; align-content: end; padding-bottom: 4px; }
 
-section { padding: 12px 16px 4px; }
+section { padding: 8px 16px 0; }
 h1 { font-size: 1.75rem; font-weight: 800; line-height: 1.1; padding: 18px 16px 0; }
-h2 { font-size: 1.2rem; font-weight: 800; padding-bottom: 8px; }
+h2 { font-size: 1.05rem; font-weight: 800; line-height: 1.2; padding-bottom: 5px; }
 
-.item { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; column-gap: 10px; min-height: 62px; padding: 8px 14px; margin-bottom: 8px; background: var(--card); border: 1.5px solid var(--line); border-left: 5px solid var(--color, var(--readable)); border-radius: 12px; }
-.item.task { grid-template-columns: 38px minmax(0, 1fr) auto; padding-left: 8px; }
+/* One slim line each. Tapping one opens it to show the rest */
+.item { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; column-gap: 8px; min-height: 38px; padding: 0 9px; margin-bottom: 4px; background: var(--card); border: 1.5px solid var(--line); border-left: 5px solid var(--color, var(--readable)); border-radius: 10px; }
+.item.task { grid-template-columns: 34px minmax(0, 1fr) auto; padding-left: 4px; }
 .item.finished { background: var(--ok-bg); border-color: var(--ok); }
-.title { font-weight: 700; font-size: 1.08rem; line-height: 1.25; overflow-wrap: anywhere; }
+.item .title, .item .title small { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.item.opened .title, .item.opened .title small { white-space: normal; overflow-wrap: anywhere; }
+.title { font-weight: 700; font-size: 1rem; line-height: 1.25; }
+.title small { color: var(--muted); font-size: .78rem; font-weight: 600; margin-left: 3px; }
 .meta { color: var(--muted); font-size: .9rem; font-weight: 600; overflow-wrap: anywhere; white-space: pre-wrap; }
-.when { font-weight: 700; font-size: .9rem; text-align: right; background: var(--accent-soft); border-radius: 7px; padding: 3px 9px; }
+.when { font-weight: 700; font-size: .85rem; text-align: right; background: var(--accent-soft); border-radius: 7px; padding: 1px 8px; }
 .when.late { background: var(--late-bg); color: var(--late); }
 .when.today { background: var(--today-bg); color: var(--today); }
-.check { width: 38px; height: 46px; padding: 0; border: 0; background: none; display: grid; place-items: center; }
-.check::before { content: ""; width: 26px; height: 26px; border: 2px solid var(--muted); border-radius: 50%; }
+.check { width: 34px; height: 35px; padding: 0; border: 0; background: none; display: grid; place-items: center; }
+.check::before { content: ""; width: 23px; height: 23px; border: 2px solid var(--muted); border-radius: 50%; }
 .check:active::before { border-color: var(--ok); background: var(--ok-bg); }
-.open { border: 0; background: none; padding: 5px 0; text-align: left; min-width: 0; }
+.open { border: 0; background: none; padding: 6px 0; text-align: left; min-width: 0; }
 .actions { grid-column: 1 / -1; padding: 6px 0 4px; }
 .none { color: var(--muted); padding: 0 0 12px; }
 
@@ -74,14 +79,19 @@ h2 { font-size: 1.2rem; font-weight: 800; padding-bottom: 8px; }
 .btn:active { border-color: var(--readable); }
 a.btn { display: grid; place-items: center; text-align: center; text-decoration: none; color: inherit; }
 .btn.main { background: var(--accent); border-color: var(--accent); color: var(--on-accent); width: 100%; min-height: 54px; font-size: 1.1rem; }
-.foot { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; padding: 8px 16px 14px; }
-.foot p { grid-column: 1 / -1; color: var(--muted); font-size: .92rem; }
+.item .btn, .foot .btn { min-height: 34px; }
+.btn.more { display: block; width: calc(100% - 32px); min-height: 36px; margin: 0 16px; }
+.foot { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; align-items: center; gap: 8px; padding: 6px 16px 0; }
+.foot p { color: var(--muted); font-size: .88rem; line-height: 1.2; }
+.settings { display: grid; gap: 10px; padding: 0 16px 14px; max-width: 34rem; }
+.settings h1 { padding: 16px 0 2px; }
+.settings p { color: var(--muted); }
 
-.month { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; gap: 8px; align-items: center; padding: 14px 16px 10px; }
+.month { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; gap: 8px; align-items: center; padding: 10px 16px 6px; }
 .month h1 { padding: 0; font-size: 1.45rem; }
 .cal { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 4px; padding: 0 16px; }
 .dow { text-align: center; color: var(--muted); font-size: .84rem; font-weight: 700; }
-.day { min-height: 50px; border: 1.5px solid var(--line); border-radius: 9px; background: var(--card); padding: 2px 0; display: grid; grid-template-rows: auto 6px; justify-items: center; align-content: center; row-gap: 4px; font-weight: 700; line-height: 1.2; }
+.day { min-height: 42px; border: 1.5px solid var(--line); border-radius: 9px; background: var(--card); padding: 2px 0; display: grid; grid-template-rows: auto 6px; justify-items: center; align-content: center; row-gap: 4px; font-weight: 700; line-height: 1.2; }
 .day.is-today { border-color: var(--readable); color: var(--readable); }
 .day[aria-pressed="true"] { background: var(--accent-soft); border-color: var(--readable); box-shadow: inset 0 0 0 1px var(--readable); color: var(--text); }
 .marks { display: grid; grid-auto-flow: column; gap: 3px; }
@@ -109,8 +119,8 @@ form .btn.main { margin-top: 18px; }
   #tabs button { min-height: 0; }
   .split { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); min-height: 100%; }
   .face { display: grid; align-content: center; align-self: start; position: sticky; top: 0; height: 100vh; height: 100dvh; }
-  .clock { font-size: min(20vw - 40px, 52vh); }
-  .date { font-size: 1.2rem; }
-  .period { margin-top: 10px; padding: 10px 14px; }
-  .day { min-height: 42px; }
+  .top { display: block; }
+  .clock { font-size: min(20vw - 40px, 46vh); }
+  .date { display: grid; grid-template-columns: auto auto; justify-content: start; column-gap: .35em; font-size: 1.25rem; }
+  .day { min-height: 38px; }
 }
