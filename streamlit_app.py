@@ -2054,9 +2054,35 @@ def get_events_cached(user_id: str) -> List[Dict[str, Any]]:
     return st.session_state.get("cfg_events", [])
 
 
-def _write_events(user_id: str, events: List[Dict[str, Any]]) -> None:
+def change_event(user_id: str, event_id: str, event: Optional[Dict[str, Any]]) -> None:
+    """Adds or edits one event, or deletes it when event is None.
+
+    Starts from what's saved right now, since the phone version may have changed the list after this page loaded.
+    """
+    row_id = _cfg_uuid("user_events_config", user_id)
+    with engine.begin() as conn:
+        conn.execute(
+            text("""
+                INSERT INTO assignments (id, user_id, title, course, due_date, status, priority, atype, eta, notes, created_at)
+                VALUES (:id, :uid, '__SYSTEM_EVENTS__', 'CONFIG', '', 'Not Started', 0, 'Other', '', '[]', :now)
+                ON CONFLICT (id) DO NOTHING
+            """),
+            {"id": row_id, "uid": user_id, "now": get_local_now().isoformat()},
+        )
+        raw = conn.execute(text("SELECT notes FROM assignments WHERE id = :id FOR UPDATE"), {"id": row_id}).scalar()
+        try:
+            saved = json.loads(raw or "[]")
+        except ValueError:
+            saved = []
+        events = [ev for ev in saved if isinstance(ev, dict) and ev.get("id") and parse_date_iso_or_empty(ev.get("date"))] if isinstance(saved, list) else []
+        if event is None:
+            events = [ev for ev in events if ev["id"] != event_id]
+        elif any(ev["id"] == event_id for ev in events):
+            events = [event if ev["id"] == event_id else ev for ev in events]
+        else:
+            events.append(event)
+        conn.execute(text("UPDATE assignments SET notes = :n WHERE id = :id"), {"n": json.dumps(events), "id": row_id})
     st.session_state["cfg_events"] = events
-    _run_bg_sql(_db_upsert_config_worker, _cfg_uuid("user_events_config", user_id), user_id, "__SYSTEM_EVENTS__", json.dumps(events), get_local_now().isoformat())
 
 
 def get_prio_cached(user_id: str) -> Optional[str]:
@@ -3365,7 +3391,7 @@ def show_event_dialog(user_id: str, pending: Dict[str, str]):
             delete_click = st.form_submit_button("Delete Event") if eid else False
 
         if delete_click:
-            _write_events(user_id, [ev for ev in events if ev["id"] != eid])
+            change_event(user_id, eid, None)
             safe_rerun("app")
         elif save_click:
             start_t, end_t = parse_time_str(start_raw), parse_time_str(end_raw)
@@ -3389,7 +3415,7 @@ def show_event_dialog(user_id: str, pending: Dict[str, str]):
                     "end": end_t.strftime("%I:%M %p").lstrip("0") if end_t else "",
                     "notes": notes.strip(),
                 }
-                _write_events(user_id, [event if ev["id"] == eid else ev for ev in events] if eid else events + [event])
+                change_event(user_id, event["id"], event)
                 safe_rerun("app")
 
 
@@ -4485,6 +4511,9 @@ def main():
     )
 
     toolbar_specs: List[Tuple[str, str, str]] = [("add", "\\+ Task", "top_add_btn")]
+    events_enabled = is_feature_enabled_for_user("assignments_app", email)  # They show in that view's calendar
+    if events_enabled:
+        toolbar_specs.append(("event", "\\+ Event", "top_event_btn"))
     if is_admin_user(email):
         toolbar_specs.append(("releases", "Releases", "top_releases_btn"))
         toolbar_specs.append(("announce", "Announce", "top_announce_btn"))
@@ -4565,6 +4594,8 @@ def main():
 
     if clicked_actions.get("add"):
         show_add_assignment_dialog(user_id, user_prio_mode)
+    elif clicked_actions.get("event") and events_enabled:
+        show_event_dialog(user_id, {"date": now_local.date().isoformat()})
     elif clicked_actions.get("releases") and is_admin_user(email):
         show_feature_release_panel_dialog(email)
     elif clicked_actions.get("announce") and is_admin_user(email):
