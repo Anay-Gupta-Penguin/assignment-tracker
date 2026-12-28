@@ -134,3 +134,11 @@ form .btn.main { margin-top: 18px; }
   .date { display: grid; grid-template-columns: auto auto; justify-content: start; column-gap: .35em; font-size: 1.25rem; }
   .day { min-height: 38px; min-height: clamp(34px, calc((100vh - 130px) / 6), 90px); }
 }
+
+/* The laptop's mouse pointer (Moto Mouse). It's the one thing drawn over the page, and it can't be pressed itself */
+#pointer { position: fixed; left: 0; top: 0; width: 0; height: 0; z-index: 9; pointer-events: none; will-change: transform; }
+#pointer .arrow { position: absolute; width: 20px; height: 29px; background: #000; clip-path: polygon(0 0, 0 86%, 27% 66%, 44% 100%, 62% 93%, 46% 60%, 84% 59%); }
+#pointer .arrow::after { content: ""; position: absolute; inset: 0; background: #fff; clip-path: polygon(8% 13%, 8% 74%, 30% 57%, 48% 91%, 54% 88%, 38% 54%, 68% 53%); }
+#pointer.pressed .arrow { transform: scale(.85); transform-origin: 0 0; }
+#pointer p { position: absolute; left: 22px; top: 22px; padding: 6px 10px; border-radius: 8px; background: var(--menu); border: 1px solid var(--field-line); color: var(--text); white-space: nowrap; }
+#pointer.high p { top: auto; bottom: 6px; }
