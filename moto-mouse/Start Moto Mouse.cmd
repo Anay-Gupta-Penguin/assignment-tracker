@@ -2,10 +2,8 @@
 title Moto Mouse
 cd /d "%~dp0"
 
-rem How fast the pointer moves on the phone. Try 0.5 for slower or 2 for faster.
-set SPEED=1
-
-rem Builds MotoMouse.exe from MotoMouse.cs with the compiler that comes with Windows
+rem Builds MotoMouse.exe from MotoMouse.cs with the compiler that comes with Windows, then starts it.
+rem After this, MotoMouse.exe can be opened by itself.
 set CSC=%WINDIR%\Microsoft.NET\Framework64\v4.0.30319\csc.exe
 if not exist "%CSC%" set CSC=%WINDIR%\Microsoft.NET\Framework\v4.0.30319\csc.exe
 if not exist MotoMouse.cs (
@@ -18,14 +16,14 @@ if not exist "%CSC%" (
   pause
   exit /b 1
 )
-"%CSC%" /nologo /optimize /out:MotoMouse.exe MotoMouse.cs
+rem Closes the one that's running, so it can be replaced
+taskkill /f /im MotoMouse.exe >nul 2>nul
+ping -n 2 127.0.0.1 >nul
+"%CSC%" /nologo /optimize /target:winexe /r:System.Windows.Forms.dll /r:System.Drawing.dll /out:MotoMouse.exe MotoMouse.cs
 if errorlevel 1 (
   echo.
-  echo It couldn't be built. If Moto Mouse is already open in another window, use that one.
+  echo It couldn't be built. Send a picture of this window to Claude.
   pause
   exit /b 1
 )
-MotoMouse.exe speed=%SPEED%
-echo.
-echo Moto Mouse stopped.
-pause
+start "" MotoMouse.exe
