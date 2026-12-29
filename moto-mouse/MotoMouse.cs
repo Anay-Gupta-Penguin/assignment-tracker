@@ -38,7 +38,7 @@ using Microsoft.Win32;
 
 static class MotoMouse
 {
-    const int Version = 4; // goes up by one with every change, which is how older copies know there's an update
+    const int Version = 5; // goes up by one with every change, which is how older copies know there's an update
 
     const int Port = 47800; // the companion page looks for this one
     const string Page = "https://assignment-tracker-lovat-two.vercel.app"; // the only site allowed to connect
@@ -507,6 +507,7 @@ static class MotoMouse
                         if (noMouse) LetGo();
                     }
                     if (parts[0] == "deck") { deckOpen = true; SendDeck(); }
+                    if (parts[0] == "picture" && parts.Length == 2 && deckOpen) SendPicture(parts[1]);
                     if (parts[0] == "run" && parts.Length == 2 && deckOpen && !paused && !int.TryParse(parts[1], out press)) press = -1;
                     if (parts[0] == "type") SetTyping(onPhone && parts.Length == 2 && parts[1] == "1");
                     double w, h;
@@ -535,8 +536,15 @@ static class MotoMouse
         List<Deck.Button> buttons = Deck.Buttons;
         Send("name " + Hex(Deck.Title));
         Send("buttons " + buttons.Count);
-        for (int i = 0; i < buttons.Count; i++) Send("button " + i + " " + buttons[i].Icon + " " + Hex(buttons[i].Name) + " " + buttons[i].Color);
+        for (int i = 0; i < buttons.Count; i++) Send("button " + i + " " + buttons[i].Icon + " " + Hex(buttons[i].Name) + " " + buttons[i].Color + " " + buttons[i].Kind);
         Send(paused ? "off" : "on");
+    }
+
+    // The page keeps the pictures it has, and asks for one of your own when it's new
+    static void SendPicture(string icon)
+    {
+        Deck.Button button = Deck.Buttons.Find(delegate(Deck.Button b) { return b.Image != null && b.Icon == icon; });
+        if (button != null) Send("image " + icon + " " + Convert.ToBase64String(button.Image));
     }
 
     // The same way typed letters are sent, so any language and emoji fit
@@ -553,7 +561,8 @@ static class MotoMouse
         {
             public string Name, Action;                // what the list says
             public string Picture = "", Color = "";    // chosen ones, or "" to match what it does and the theme
-            public string Icon, Open, With = "";       // what that comes down to
+            public string Icon, Kind, Open, With = ""; // what that comes down to. Kind is the picture for what it does, even if another is shown
+            public byte[] Image;                       // the picture, if it's one of your own
             public ushort[] Keys;
             public bool Lock;
         }
@@ -632,7 +641,6 @@ static class MotoMouse
                 DateTime time = File.GetLastWriteTimeUtc(FileName);
                 if (time == saved) return false;
                 string[] lines = File.ReadAllLines(FileName);
-                saved = time;
                 List<Button> found = new List<Button>();
                 skipped = new List<string>();
                 string trouble = "";
@@ -648,6 +656,7 @@ static class MotoMouse
                 }
                 Buttons = found;
                 Trouble = trouble;
+                saved = time; // only now, so a file that was busy is tried again
                 if (trouble != "") Log(trouble);
                 return true;
             }
@@ -671,7 +680,7 @@ static class MotoMouse
                     string word = part.Trim().ToLowerInvariant();
                     if (word == "") continue;
                     if (Array.IndexOf(Colors, word) >= 0) button.Color = word;
-                    else if (Array.IndexOf(Pictures, word) >= 0) button.Picture = word;
+                    else if (Array.IndexOf(Pictures, word) >= 0 || OwnPictures.Has(word)) button.Picture = word;
                     else { wrong = "there's no color or picture called \"" + word + "\""; return null; }
                 }
                 button.Name = button.Name.Substring(0, bracket).Trim();
@@ -707,7 +716,13 @@ static class MotoMouse
                 wrong = "after the = it needs press, open or lock";
                 return null;
             }
-            if (button.Picture != "") button.Icon = button.Picture;
+            button.Kind = button.Icon;
+            if (Array.IndexOf(Pictures, button.Picture) >= 0) button.Icon = button.Picture;
+            else if (button.Picture != "")
+            {
+                button.Image = File.ReadAllBytes(OwnPictures.FileFor(button.Picture));
+                button.Icon = OwnPictures.IconFor(button.Image);
+            }
             wrong = "";
             return button;
         }
@@ -813,6 +828,134 @@ static class MotoMouse
             bool extended = (key >= 0x21 && key <= 0x2E) || key == 0x5B || (key >= 0xAD && key <= 0xB3);
             input.what.key.flags = (extended ? 1u : 0u) | (up ? 2u : 0u);
             return input;
+        }
+    }
+
+    // ---------- Your own pictures ----------
+    // Each one is a small square copy in the "pictures" folder, so the original can be moved or deleted
+    static class OwnPictures
+    {
+        const int Side = 128;                       // sharp on the phone, and still quick to send
+        const long Biggest = 40 * 1024 * 1024;
+
+        public static string Folder { get { return Path.Combine(Settings.Folder, "pictures"); } }
+        public static string FileFor(string name) { return Path.Combine(Folder, name + ".png"); }
+        public static bool Has(string name) { return Clean(name) == name && File.Exists(FileFor(name)); }
+
+        // The page remembers pictures by this, so a different picture always gets a different one
+        public static string IconFor(byte[] image)
+        {
+            using (SHA1 sha = SHA1.Create()) return "own-" + BitConverter.ToString(sha.ComputeHash(image), 0, 8).Replace("-", "").ToLowerInvariant();
+        }
+
+        public static List<string> Names()
+        {
+            List<string> names = new List<string>();
+            if (Directory.Exists(Folder))
+                foreach (string file in Directory.GetFiles(Folder, "*.png"))
+                {
+                    string name = Path.GetFileNameWithoutExtension(file).ToLowerInvariant();
+                    if (Has(name)) names.Add(name);
+                }
+            names.Sort(StringComparer.Ordinal);
+            return names;
+        }
+
+        // Only letters, numbers and dashes, since the name goes in the list of buttons
+        static string Clean(string name)
+        {
+            StringBuilder clean = new StringBuilder();
+            foreach (char c in name.ToLowerInvariant())
+            {
+                if ((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9')) clean.Append(c);
+                else if (clean.Length > 0 && clean[clean.Length - 1] != '-') clean.Append('-');
+                if (clean.Length == 24) break;
+            }
+            return clean.ToString().Trim('-');
+        }
+
+        // Makes the small copy and gives back its name
+        public static string Add(string file)
+        {
+            if (new FileInfo(file).Length > Biggest) throw new Exception("it's too big. Use one under 40 MB");
+            byte[] image = Shrink(file);
+            Directory.CreateDirectory(Folder);
+            string start = Clean(Path.GetFileNameWithoutExtension(file));
+            if (start == "") start = "picture-of-mine";
+            for (int i = 1; ; i++)
+            {
+                string name = i == 1 ? start : start + "-" + i;
+                if (Array.IndexOf(Deck.Pictures, name) >= 0 || Array.IndexOf(Deck.Colors, name) >= 0) continue;
+                if (!File.Exists(FileFor(name))) { File.WriteAllBytes(FileFor(name), image); return name; }
+                if (IconFor(File.ReadAllBytes(FileFor(name))) == IconFor(image)) return name; // the same one again
+            }
+        }
+
+        static byte[] Shrink(string file)
+        {
+            using (MemoryStream from = new MemoryStream(File.ReadAllBytes(file)))
+            using (Image image = Open(from, file.EndsWith(".ico", StringComparison.OrdinalIgnoreCase)))
+            using (Bitmap small = new Bitmap(Side, Side, System.Drawing.Imaging.PixelFormat.Format32bppArgb))
+            using (MemoryStream to = new MemoryStream())
+            {
+                Upright(image);
+                float scale = Math.Min((float)Side / image.Width, (float)Side / image.Height);
+                int w = Math.Max(1, (int)Math.Round(image.Width * scale)), h = Math.Max(1, (int)Math.Round(image.Height * scale));
+                using (Graphics g = Graphics.FromImage(small))
+                using (System.Drawing.Imaging.ImageAttributes edges = new System.Drawing.Imaging.ImageAttributes())
+                {
+                    g.InterpolationMode = System.Drawing.Drawing2D.InterpolationMode.HighQualityBicubic;
+                    g.PixelOffsetMode = System.Drawing.Drawing2D.PixelOffsetMode.HighQuality;
+                    edges.SetWrapMode(System.Drawing.Drawing2D.WrapMode.TileFlipXY); // or the edges come out faded
+                    g.DrawImage(image, new Rectangle((Side - w) / 2, (Side - h) / 2, w, h), 0, 0, image.Width, image.Height, GraphicsUnit.Pixel, edges);
+                }
+                small.Save(to, System.Drawing.Imaging.ImageFormat.Png);
+                return to.ToArray();
+            }
+        }
+
+        static Image Open(Stream from, bool icon)
+        {
+            try
+            {
+                if (!icon) return Image.FromStream(from);
+                return BiggestIn(from);
+            }
+            catch (Exception) { throw new Exception("Windows can't read that kind of picture here. Open it in Paint, save it as a PNG, and use that one"); }
+        }
+
+        // An .ico file holds the same picture in many sizes. The big ones are usually whole PNG files, which Icon can't always read
+        static Image BiggestIn(Stream from)
+        {
+            BinaryReader read = new BinaryReader(from);
+            read.ReadInt32();
+            int count = read.ReadInt16(), most = 0, size = 0, at = 0;
+            for (int i = 0; i < count; i++)
+            {
+                int side = read.ReadByte();
+                if (side == 0) side = 256;
+                read.ReadBytes(5);
+                int depth = read.ReadInt16(), length = read.ReadInt32(), place = read.ReadInt32();
+                if (side * 100 + depth <= most) continue;
+                most = side * 100 + depth;
+                size = length;
+                at = place;
+            }
+            from.Position = at;
+            byte[] picture = read.ReadBytes(size);
+            if (picture.Length > 8 && picture[0] == 0x89 && picture[1] == 'P') return Image.FromStream(new MemoryStream(picture));
+            from.Position = 0;
+            using (Icon icon = new Icon(from, most / 100, most / 100)) return icon.ToBitmap();
+        }
+
+        // Phone photos are often saved sideways, with a note saying which way is up
+        static void Upright(Image image)
+        {
+            const int Note = 0x112;
+            if (Array.IndexOf(image.PropertyIdList, Note) < 0) return;
+            byte[] value = image.GetPropertyItem(Note).Value;
+            RotateFlipType[] turns = { RotateFlipType.RotateNoneFlipNone, RotateFlipType.RotateNoneFlipX, RotateFlipType.Rotate180FlipNone, RotateFlipType.Rotate180FlipX, RotateFlipType.Rotate90FlipX, RotateFlipType.Rotate90FlipNone, RotateFlipType.Rotate270FlipX, RotateFlipType.Rotate270FlipNone };
+            if (value != null && value.Length > 0 && value[0] >= 1 && value[0] <= 8) image.RotateFlip(turns[value[0] - 1]);
         }
     }
 
@@ -1003,7 +1146,9 @@ static class MotoMouse
         readonly ListBox list = new ListBox();
         readonly ComboBox what = Drop(), picture = Drop(), color = Drop();
         readonly CheckBox windowsKey = new CheckBox();
-        readonly Button add, remove, up, down, browse, save;
+        readonly Button add, remove, up, down, browse, upload, save;
+        readonly PictureBox preview = new PictureBox();
+        readonly List<string> looks = new List<string>(); // what each line of the picture box stands for
         readonly Label hint = Words(""), note = Words("");
         readonly TableLayoutPanel form;
         bool filling, changed;
@@ -1032,6 +1177,7 @@ static class MotoMouse
             up = Press("Move up", delegate { MoveRow(-1); });
             down = Press("Move down", delegate { MoveRow(1); });
             browse = Press("Browse\u2026", delegate { Browse(); });
+            upload = Press("Upload\u2026", delegate { Upload(); });
             save = Press("Save", delegate { SaveAll(); });
 
             title.Text = Deck.Title;
@@ -1041,8 +1187,7 @@ static class MotoMouse
             windowsKey.Text = "With the Windows key";
             windowsKey.AutoSize = true;
             what.Items.AddRange(choices);
-            picture.Items.Add("Match what it does");
-            foreach (string each in Deck.Pictures) picture.Items.Add(Friendly(each));
+            FillPictures();
             color.Items.Add("Match the theme");
             foreach (string each in Deck.Colors) color.Items.Add(Friendly(each));
 
@@ -1072,8 +1217,23 @@ static class MotoMouse
             form.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
             form.Dock = DockStyle.Fill;
             form.Padding = new Padding(12, 0, 0, 0);
+            preview.SizeMode = PictureBoxSizeMode.Zoom;
+            preview.Size = new Size(26, 26);
+            preview.Margin = new Padding(3, 1, 3, 0);
+            upload.Margin = new Padding(3, 0, 0, 0);
+            TableLayoutPanel pictures = Grid(3);
+            pictures.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+            pictures.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+            pictures.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+            pictures.Dock = DockStyle.Fill;
+            pictures.AutoSize = true;
+            pictures.Margin = new Padding(0);
+            pictures.Controls.Add(preview, 0, 0);
+            pictures.Controls.Add(picture, 1, 0);
+            pictures.Controls.Add(upload, 2, 0);
+
             int row = 0;
-            foreach (Control each in new Control[] { Words("Name"), name, Words("What it does"), what, hint, detail, windowsKey, browse, Words("Color"), color, Words("Picture"), picture }) form.Controls.Add(each, 0, row++);
+            foreach (Control each in new Control[] { Words("Name"), name, Words("What it does"), what, hint, detail, windowsKey, browse, Words("Color"), color, Words("Picture"), pictures }) form.Controls.Add(each, 0, row++);
 
             FlowLayoutPanel bottom = new FlowLayoutPanel();
             bottom.Dock = DockStyle.Bottom;
@@ -1104,7 +1264,7 @@ static class MotoMouse
                 Keep();
                 Fill();
             };
-            picture.SelectedIndexChanged += delegate { Keep(); };
+            picture.SelectedIndexChanged += delegate { Keep(); Preview(); };
             color.SelectedIndexChanged += delegate { Keep(); };
             windowsKey.CheckedChanged += delegate { Keep(); };
             if (list.Items.Count > 0) list.SelectedIndex = 0;
@@ -1194,9 +1354,63 @@ static class MotoMouse
             hint.Visible = detail.Visible = more;
             windowsKey.Visible = keys;
             browse.Visible = shown.What == Program;
-            picture.SelectedIndex = Array.IndexOf(Deck.Pictures, shown.Picture) + 1;
+            picture.SelectedIndex = Math.Max(0, looks.IndexOf(shown.Picture));
             color.SelectedIndex = Array.IndexOf(Deck.Colors, shown.Color) + 1;
             filling = false;
+            Preview();
+        }
+
+        void FillPictures()
+        {
+            looks.Clear();
+            looks.Add("");
+            looks.AddRange(Deck.Pictures);
+            looks.AddRange(OwnPictures.Names());
+            picture.Items.Clear();
+            foreach (string each in looks) picture.Items.Add(each == "" ? "Match what it does" : Array.IndexOf(Deck.Pictures, each) >= 0 ? Friendly(each) : each + "  (yours)");
+        }
+
+        // Shows the chosen picture if it's one of your own
+        void Preview()
+        {
+            Image before = preview.Image, now = null;
+            string look = picture.SelectedIndex > 0 ? looks[picture.SelectedIndex] : "";
+            if (look != "" && Array.IndexOf(Deck.Pictures, look) < 0)
+            {
+                try { using (Image file = Image.FromFile(OwnPictures.FileFor(look))) now = new Bitmap(file); } // a copy, so the file isn't kept open
+                catch (Exception) { }
+            }
+            preview.Image = now;
+            preview.Visible = now != null;
+            if (before != null) before.Dispose();
+        }
+
+        void Upload()
+        {
+            using (OpenFileDialog pick = new OpenFileDialog())
+            {
+                pick.Title = "Pick a picture";
+                pick.Filter = "Pictures|*.png;*.jpg;*.jpeg;*.gif;*.bmp;*.ico|Everything|*.*";
+                pick.InitialDirectory = Environment.GetFolderPath(Environment.SpecialFolder.MyPictures);
+                if (pick.ShowDialog(this) == DialogResult.OK) Use(pick.FileName);
+            }
+        }
+
+        void Use(string file)
+        {
+            string added;
+            try { added = OwnPictures.Add(file); }
+            catch (Exception e)
+            {
+                MessageBox.Show(this, "That picture didn't work: " + e.Message.TrimEnd('.') + ".", Text, MessageBoxButtons.OK, MessageBoxIcon.Information);
+                return;
+            }
+            filling = true;
+            FillPictures();
+            filling = false;
+            picture.SelectedIndex = looks.IndexOf(added);
+            Keep();
+            Preview();
         }
 
         void Keep()
@@ -1207,7 +1421,7 @@ static class MotoMouse
             row.Name = name.Text;
             row.What = what.SelectedIndex;
             row.Detail = (windowsKey.Checked ? "Win+" : "") + detail.Text;
-            row.Picture = picture.SelectedIndex > 0 ? Deck.Pictures[picture.SelectedIndex - 1] : "";
+            row.Picture = picture.SelectedIndex > 0 ? looks[picture.SelectedIndex] : "";
             row.Color = color.SelectedIndex > 0 ? Deck.Colors[color.SelectedIndex - 1] : "";
             if (renamed)
             {
@@ -1395,14 +1609,16 @@ static class MotoMouse
             stream.Write(bytes, 0, bytes.Length);
         }
 
-        // Only the mail thread calls this. Everything sent is short plain text
+        // Only the mail thread calls this. Everything sent is plain text, and only pictures are long
         public void Write(string text)
         {
             byte[] body = Encoding.ASCII.GetBytes(text);
-            byte[] frame = new byte[body.Length + 2];
+            int more = body.Length < 126 ? 0 : body.Length < 65536 ? 2 : 8; // how many extra bytes the length takes
+            byte[] frame = new byte[2 + more + body.Length];
             frame[0] = 0x81;
-            frame[1] = (byte)body.Length;
-            Buffer.BlockCopy(body, 0, frame, 2, body.Length);
+            frame[1] = (byte)(more == 0 ? body.Length : more == 2 ? 126 : 127);
+            for (int i = 0; i < more && i < 4; i++) frame[1 + more - i] = (byte)(body.Length >> (8 * i));
+            Buffer.BlockCopy(body, 0, frame, 2 + more, body.Length);
             stream.Write(frame, 0, frame.Length);
         }
 
