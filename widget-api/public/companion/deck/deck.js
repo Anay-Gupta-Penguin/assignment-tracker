@@ -124,13 +124,13 @@ function build() {
 // Picks the number of columns that gives the biggest buttons, so any number of them fits without scrolling
 function arrange() {
   const deck = $("deck");
-  const [w, h] = [deck.clientWidth - 24, deck.clientHeight - 8];
+  const [w, h] = [deck.clientWidth - 28, deck.clientHeight - 20];
   const count = Math.max(1, buttons.length);
   let best = { size: 0, columns: 1 };
   for (let columns = 1; columns <= count; columns++) {
     const rows = Math.ceil(count / columns);
-    const [wide, tall] = [(w - 8 * (columns - 1)) / columns, (h - 8 * (rows - 1)) / rows];
-    const size = Math.min(wide, tall * 1.25);
+    const [wide, tall] = [(w - 10 * (columns - 1)) / columns, (h - 10 * (rows - 1)) / rows];
+    const size = Math.min(wide, tall); // the biggest the keys can be while staying square
     if (size > best.size) best = { size, columns };
   }
   deck.style.setProperty("--columns", best.columns);
@@ -298,6 +298,7 @@ function buttonAt([x, y]) {
   return under && under.closest("button");
 }
 
+let pointerFrame = 0;
 function movePointer(x, y) {
   if (!pointer) {
     pointer = document.createElement("div");
@@ -306,12 +307,18 @@ function movePointer(x, y) {
     pointer.firstChild.className = "arrow";
     document.body.append(pointer);
   }
-  pointer.at = [x, y];
-  pointer.style.transform = "translate(" + x + "px, " + y + "px)";
+  pointer.at = [x, y]; // set now, so a click lands in the right place even before the next frame
+  if (pointerFrame) return;
+  pointerFrame = requestAnimationFrame(() => {
+    pointerFrame = 0;
+    if (pointer) pointer.style.transform = "translate(" + pointer.at[0] + "px, " + pointer.at[1] + "px)";
+  });
 }
 
 function hidePointer() {
   letUp();
+  if (pointerFrame) cancelAnimationFrame(pointerFrame);
+  pointerFrame = 0;
   if (pointer) pointer.remove();
   pointer = null;
 }

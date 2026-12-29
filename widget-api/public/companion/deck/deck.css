@@ -1,4 +1,4 @@
-/* The Deck page. Colors, the font, the bar at the bottom, and the pointer come from the phone version's style.css */
+/* The Deck page, styled like a Stream Deck: raised square keys. Colors, the font, the bottom bar and the pointer come from style.css */
 #screen { display: grid; grid-template-rows: auto minmax(0, 1fr); overflow: hidden; }
 header { display: grid; grid-template-columns: auto minmax(0, 1fr); align-items: center; column-gap: 12px; padding: 10px 16px 4px; }
 #clock { font-size: 2.6rem; font-weight: 800; line-height: 1; letter-spacing: -.03em; font-variant-numeric: tabular-nums; }
@@ -8,21 +8,40 @@ header { display: grid; grid-template-columns: auto minmax(0, 1fr); align-items:
 #status.good { color: var(--ok); }
 #status.bad { color: var(--late); }
 
-#deck { display: grid; grid-template-columns: repeat(var(--columns, 2), minmax(0, 1fr)); grid-auto-rows: minmax(0, 1fr); gap: 8px; min-height: 0; padding: 6px 12px 2px; }
-#deck button { display: grid; grid-template-rows: minmax(0, 1fr) auto; justify-items: center; align-items: center; row-gap: 4px; min-width: 0; min-height: 0; overflow: hidden; padding: 8px 6px; border: 1.5px solid var(--line); border-radius: 16px; background: var(--card); touch-action: manipulation; user-select: none; -webkit-user-select: none; }
-#deck svg { width: 100%; height: 100%; max-height: 58px; color: var(--tint, var(--readable)); fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
-#deck img { width: 100%; height: 100%; max-height: 88px; object-fit: contain; pointer-events: none; }
+/* The keys sit in a grid that's centered, so any spare room splits evenly like a real deck */
+#deck { display: grid; grid-template-columns: repeat(var(--columns, 2), minmax(0, 1fr)); grid-auto-rows: minmax(0, 1fr); gap: 10px; align-content: center; min-height: 0; padding: 10px 14px; }
+
+#deck button {
+  display: grid; grid-template-rows: minmax(0, 1fr) auto; justify-items: center; align-items: center; row-gap: 6px;
+  min-width: 0; min-height: 0; overflow: hidden; padding: 11px 8px;
+  border: 1px solid rgba(255, 255, 255, .06); border-radius: 18px; color: var(--readable);
+  /* a soft top highlight and bottom shade over the card colour give the key its rounded, raised face */
+  background: linear-gradient(180deg, rgba(255, 255, 255, .07), rgba(0, 0, 0, .16)), var(--card);
+  box-shadow: 0 3px 7px rgba(0, 0, 0, .45), inset 0 1px 0 rgba(255, 255, 255, .11), inset 0 -2px 3px rgba(0, 0, 0, .22);
+  transition: transform .07s ease, box-shadow .07s ease, background .1s ease;
+  touch-action: manipulation; user-select: none; -webkit-user-select: none;
+}
+.light #deck button { border-color: rgba(0, 0, 0, .08); background: linear-gradient(180deg, rgba(255, 255, 255, .5), rgba(0, 0, 0, .05)), var(--card); box-shadow: 0 2px 5px rgba(0, 0, 0, .18), inset 0 1px 0 rgba(255, 255, 255, .6), inset 0 -2px 3px rgba(0, 0, 0, .06); }
+
+#deck svg { width: 100%; height: 100%; max-height: 74px; color: var(--tint, var(--readable)); fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; filter: drop-shadow(0 1px 1px rgba(0, 0, 0, .3)); }
+#deck img { width: 100%; height: 100%; max-height: 94px; object-fit: contain; pointer-events: none; }
 #deck img.coming { visibility: hidden; }
 #deck svg .solid { fill: currentColor; }
 #deck span { max-width: 100%; font-size: var(--name, 1.05rem); font-weight: 700; line-height: 1.15; text-align: center; overflow-wrap: anywhere; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }
-#deck button:active, #deck button.pressed { background: var(--tint, var(--accent)); border-color: var(--tint, var(--accent)); color: var(--on-tint, var(--on-accent)); }
+
+/* Pressed: the key sinks a little and lights up in its colour */
+#deck button:active, #deck button.pressed {
+  transform: translateY(2px); color: var(--on-tint, var(--on-accent));
+  background: linear-gradient(180deg, rgba(255, 255, 255, .12), rgba(0, 0, 0, .06)), var(--tint, var(--accent));
+  box-shadow: 0 1px 2px rgba(0, 0, 0, .4), inset 0 1px 0 rgba(255, 255, 255, .14), inset 0 0 0 2px rgba(255, 255, 255, .25);
+}
 #deck button:active svg, #deck button.pressed svg { color: inherit; }
-#deck button.wrong { background: var(--late-bg); border-color: var(--late); }
-#deck.asleep { opacity: .4; }
-#deck .none { grid-column: 1 / -1; align-self: center; text-align: center; font-size: 1.1rem; }
+#deck button.wrong { background: var(--late-bg); border-color: var(--late); color: var(--late); }
+#deck.asleep { opacity: .45; filter: saturate(.4); }
+#deck .none { grid-column: 1 / -1; align-self: center; text-align: center; font-size: 1.1rem; color: var(--muted); }
 #tabs button[aria-pressed="true"] { background: var(--accent); color: var(--on-accent); }
 
-/* Colors picked for one button. The rest use the theme's */
+/* Colours picked for one key. The rest follow the theme */
 .red { --tint: #f87171; --on-tint: #0f172a; }
 .orange { --tint: #fb923c; --on-tint: #0f172a; }
 .yellow { --tint: #facc15; --on-tint: #0f172a; }
