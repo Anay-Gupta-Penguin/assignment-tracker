@@ -13,11 +13,11 @@
 // What it doesn't do: the rest of the time it can't see the keyboard (only its own Ctrl+Alt+M shortcut), and while
 // it's off it can't see the mouse either. It only talks to this laptop and the phone, by cable or home Wi-Fi.
 // It saves its settings, the phone's Wi-Fi address, and which router is home, but nothing you do with it.
-// The one thing it uses the internet for is looking for its own updates (see "Updates" below).
+// It never goes online, and it never changes itself. A new version is put in place by hand.
 //
-// It has no window, just an icon by the clock. Start it with "Start Moto Mouse.cmd".
+// It has no window, just an icon by the clock.
 //
-// Written for the C# 5 compiler that comes with Windows, so nothing has to be installed to build it.
+// README.md says how it's built.
 
 using System;
 using System.Collections.Generic;
@@ -29,6 +29,7 @@ using System.IO;
 using System.Net;
 using System.Net.NetworkInformation;
 using System.Net.Sockets;
+using System.Reflection;
 using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Text;
@@ -37,9 +38,14 @@ using System.Threading;
 using System.Windows.Forms;
 using Microsoft.Win32;
 
+[assembly: AssemblyTitle("Moto Mouse")]
+[assembly: AssemblyProduct("Moto Mouse")]
+[assembly: AssemblyDescription("Mouse, keyboard and deck buttons for the phone version of Assignment Tracker")]
+[assembly: AssemblyVersion("9.0.0.0")]
+
 static class MotoMouse
 {
-    const int Version = 8; // goes up by one with every change, which is how older copies know there's an update
+    const int Version = 9; // goes up by one with every change. The Deck page has the newest number, and says when this one is older
 
     const int Port = 47800; // the companion page looks for this one
     const string Page = "https://assignment-tracker-lovat-two.vercel.app"; // the only site allowed to connect
@@ -64,8 +70,6 @@ static class MotoMouse
     static int Main(string[] arguments)
     {
         string how = arguments.Length > 0 ? arguments[0] : "";
-        if (how == "--check") return 0; // an update making sure this copy can start
-        if (how == "--updated") WaitForOldOne();
         bool onlyOne;
         using (new Mutex(true, "MotoMouse", out onlyOne))
         {
@@ -95,9 +99,8 @@ static class MotoMouse
             StartThread(MouseThread);
             StartThread(Phone.Look);
             StartThread(Phone.Dial);
-            StartThread(Updates.Look);
             StartThread(delegate { while (opened.WaitOne()) Tray.WantsCustomize = true; });
-            Tray.Run(how == "--updated"); // until Quit
+            Tray.Run(); // until Quit
             Phone.Stop();
             return 0;
         }
@@ -116,16 +119,6 @@ static class MotoMouse
             }
         }
         catch (WaitHandleCannotBeOpenedException) { } // still starting
-    }
-
-    static void WaitForOldOne()
-    {
-        for (int i = 0; i < 100; i++)
-        {
-            bool alone;
-            using (new Mutex(false, "MotoMouse", out alone)) if (alone) return;
-            Thread.Sleep(200);
-        }
     }
 
     static TcpListener StartListening()
@@ -556,6 +549,7 @@ static class MotoMouse
     static void SendDeck()
     {
         List<Deck.Button> buttons = Deck.Buttons;
+        Send("version " + Version);
         Send("name " + Hex(Deck.Title));
         Send("buttons " + buttons.Count);
         for (int i = 0; i < buttons.Count; i++) Send("button " + i + " " + buttons[i].Icon + " " + Hex(buttons[i].Name) + " " + buttons[i].Color + " " + buttons[i].Kind);
@@ -991,174 +985,6 @@ static class MotoMouse
             byte[] value = image.GetPropertyItem(Note).Value;
             RotateFlipType[] turns = { RotateFlipType.RotateNoneFlipNone, RotateFlipType.RotateNoneFlipX, RotateFlipType.Rotate180FlipNone, RotateFlipType.Rotate180FlipX, RotateFlipType.Rotate90FlipX, RotateFlipType.Rotate90FlipNone, RotateFlipType.Rotate270FlipX, RotateFlipType.Rotate270FlipNone };
             if (value != null && value.Length > 0 && value[0] >= 1 && value[0] <= 8) image.RotateFlip(turns[value[0] - 1]);
-        }
-    }
-
-    // ---------- Updates ----------
-    // Looks at the project on GitHub for a newer copy of this program. Installing one downloads its files, builds them
-    // with Windows' own compiler, makes sure the result starts, and only then swaps them in. The old copy stays in
-    // the "previous" folder, and if anything goes wrong on the way, this one just keeps running.
-    static class Updates
-    {
-        const string Newest = "https://api.github.com/repos/Anay-Gupta-Penguin/assignment-tracker/commits/main";
-        const string Files = "https://raw.githubusercontent.com/Anay-Gupta-Penguin/assignment-tracker/";
-        static readonly string[] names = { "MotoMouse.cs", "PhoneRelay.java", "phone-relay.jar", "README.md", "Start Moto Mouse.cmd" };
-
-        public static volatile bool Found, Working, Restart; // there's one, it's busy, and it's time to hand over to the new copy
-        public static volatile string News = "";             // something to say once
-        static volatile bool asked, install;
-        static string commit = "", step = ""; // step is what it was doing, for the log
-        static readonly AutoResetEvent wake = new AutoResetEvent(false);
-
-        public static void Check() { asked = true; wake.Set(); }
-        public static void Install() { install = true; wake.Set(); }
-
-        public static void Look()
-        {
-            wake.WaitOne(20000); // lets everything else start first
-            while (!Restart)
-            {
-                Working = true;
-                bool byHand = asked || install;
-                asked = false;
-                try
-                {
-                    try { ServicePointManager.SecurityProtocol |= (SecurityProtocolType)3072; } catch (NotSupportedException) { } // TLS 1.2, which GitHub needs
-                    if (!install || commit == "") FindNewest();
-                    bool busy;
-                    lock (gate) busy = onPhone;
-                    if (Found && install && Editor.IsOpen)
-                    {
-                        install = false;
-                        News = "Close the Customize window first, then install the update.";
-                    }
-                    if (Found && (install || (Settings.Is("autoupdate") && !busy && !Editor.IsOpen))) Swap();
-                    else if (!Found && byHand) News = "You have the newest version.";
-                }
-                catch (Exception e)
-                {
-                    Log("Update stopped while " + step + ": " + e.GetType().Name + ": " + e.Message);
-                    if (byHand) News = Found ? "The update didn't work, so nothing changed. Right-click the icon > Show details." : "Couldn't look for updates. Check the internet.";
-                }
-                install = false;
-                Working = false;
-                if (!Restart) wake.WaitOne(6 * 60 * 60 * 1000);
-            }
-        }
-
-        static void FindNewest()
-        {
-            step = "looking for a new version";
-            string latest = Encoding.ASCII.GetString(Download(Newest)).Trim();
-            if (latest.Length != 40) throw new Exception("GitHub's answer didn't make sense");
-            Found = VersionIn(Encoding.UTF8.GetString(Download(Files + latest + "/moto-mouse/MotoMouse.cs"))) > Version;
-            commit = latest; // so every file comes from the same moment
-        }
-
-        static int VersionIn(string code)
-        {
-            const string Mark = "const int Version = ";
-            int at = code.IndexOf(Mark), number;
-            if (at < 0) return 0;
-            at += Mark.Length;
-            int end = code.IndexOf(';', at);
-            return end > at && int.TryParse(code.Substring(at, end - at), NumberStyles.None, CultureInfo.InvariantCulture, out number) ? number : 0;
-        }
-
-        static byte[] Download(string address)
-        {
-            using (WebClient web = new WebClient())
-            {
-                web.Headers["User-Agent"] = "MotoMouse";
-                web.Headers["Accept"] = "application/vnd.github.sha, */*"; // the first part asks for just the commit's name
-                return web.DownloadData(address);
-            }
-        }
-
-        static void Swap()
-        {
-            step = "downloading it";
-            Log("Installing an update");
-            string here = AppDomain.CurrentDomain.BaseDirectory, fresh = Path.Combine(here, "update"), old = Path.Combine(here, "previous");
-            Patiently(delegate { if (Directory.Exists(fresh)) Directory.Delete(fresh, true); });
-            Directory.CreateDirectory(fresh);
-            foreach (string name in names) File.WriteAllBytes(Path.Combine(fresh, name), Download(Files + commit + "/moto-mouse/" + Uri.EscapeDataString(name)));
-
-            step = "building it";
-            string windows = Environment.GetFolderPath(Environment.SpecialFolder.Windows), compiler = Path.Combine(windows, @"Microsoft.NET\Framework64\v4.0.30319\csc.exe");
-            if (!File.Exists(compiler)) compiler = Path.Combine(windows, @"Microsoft.NET\Framework\v4.0.30319\csc.exe");
-            string exe = Path.Combine(fresh, "MotoMouse.exe");
-            string said = Finish(compiler, "/nologo /optimize /target:winexe /r:System.Windows.Forms.dll /r:System.Drawing.dll /out:\"" + exe + "\" \"" + Path.Combine(fresh, "MotoMouse.cs") + "\"", 60000);
-            if (!File.Exists(exe)) throw new Exception("it couldn't be built. " + said);
-            step = "trying it out";
-            Finish(exe, "--check", 20000);
-
-            step = "switching to it";
-            Patiently(delegate { if (Directory.Exists(old)) Directory.Delete(old, true); });
-            Directory.CreateDirectory(old);
-            string mine = Application.ExecutablePath;
-            List<string[]> moved = new List<string[]>(); // each {from, to}, to put back if something fails
-            try
-            {
-                foreach (string name in names) Move(Path.Combine(here, name), Path.Combine(old, name), moved);
-                Move(mine, Path.Combine(old, "MotoMouse.exe"), moved); // Windows lets a running program be moved, just not replaced
-                foreach (string name in names) Move(Path.Combine(fresh, name), Path.Combine(here, name), moved);
-                Move(exe, mine, moved);
-                ProcessStartInfo start = new ProcessStartInfo(mine, "--updated");
-                start.UseShellExecute = true;
-                using (Process next = Process.Start(start))
-                    if (next == null || next.WaitForExit(2000)) throw new Exception("the new copy didn't stay open"); // it should be waiting for this one to finish
-            }
-            catch (Exception)
-            {
-                for (int i = moved.Count - 1; i >= 0; i--)
-                {
-                    string[] one = moved[i];
-                    Patiently(delegate { File.Move(one[1], one[0]); });
-                }
-                throw;
-            }
-            try { Directory.Delete(fresh, true); } catch (Exception) { }
-            Restart = true;
-        }
-
-        static void Move(string from, string to, List<string[]> moved)
-        {
-            if (!File.Exists(from)) return;
-            Patiently(delegate { File.Move(from, to); });
-            moved.Add(new[] { from, to });
-        }
-
-        // An antivirus often holds on to a new file for a few seconds while it looks at it
-        static void Patiently(MethodInvoker action)
-        {
-            for (int i = 0; ; i++)
-            {
-                try { action(); return; }
-                catch (IOException) { if (i == 20) throw; }
-                catch (UnauthorizedAccessException) { if (i == 20) throw; }
-                Thread.Sleep(500);
-            }
-        }
-
-        // Runs something to its end and gives back what it said. It has to end well
-        static string Finish(string file, string arguments, int wait)
-        {
-            using (Process process = new Process())
-            {
-                StringBuilder text = new StringBuilder();
-                process.StartInfo = new ProcessStartInfo(file, arguments);
-                process.StartInfo.UseShellExecute = false;
-                process.StartInfo.CreateNoWindow = true;
-                process.StartInfo.RedirectStandardOutput = true;
-                process.OutputDataReceived += delegate(object sender, DataReceivedEventArgs e) { if (e.Data != null) lock (text) text.Append(e.Data).Append(' '); };
-                process.Start();
-                process.BeginOutputReadLine();
-                if (!process.WaitForExit(wait)) { process.Kill(); throw new Exception(Path.GetFileName(file) + " took too long"); }
-                process.WaitForExit(); // the rest of what it said
-                if (process.ExitCode != 0) throw new Exception(Path.GetFileName(file) + " stopped with " + process.ExitCode + ". " + text);
-                return text.ToString();
-            }
         }
     }
 
@@ -2293,16 +2119,15 @@ static class MotoMouse
     // ---------- The icon by the clock ----------
     static class Tray
     {
+        const string Project = "https://github.com/Anay-Gupta-Penguin/assignment-tracker/tree/main/moto-mouse"; // only opened in the browser
         const string RunKey = @"Software\Microsoft\Windows\CurrentVersion\Run";
         static NotifyIcon icon;
-        static ToolStripMenuItem status, onOff, wifi, startup, speeds, customize, update, updateItself;
-        static bool offering;        // the last bubble was about an update, so clicking it installs that
-        static bool offered;
+        static ToolStripMenuItem status, onOff, wifi, startup, speeds, customize;
         public static volatile bool WantsCustomize; // a deck button or opening the program again asked for it
         static Icon[] pictures;
         static string told = "", toldDeck = "";
 
-        public static void Run(bool updated)
+        public static void Run()
         {
             Application.EnableVisualStyles();
             pictures = new[] { Picture(Color.FromArgb(99, 102, 241), false), Picture(Color.FromArgb(217, 119, 6), false), Picture(Color.FromArgb(100, 116, 139), true) };
@@ -2318,22 +2143,19 @@ static class MotoMouse
             wifi = Item("Use Wi-Fi when it's unplugged", delegate { Settings.Set("nowifi", Settings.Is("nowifi") ? "" : "yes"); Phone.Again(); Show(); });
             startup = Item("Start with Windows", delegate { SetStartup(!StartsWithWindows()); Show(); });
             customize = Item("Customize", delegate { Deck.Load(); Editor.Open(); });
-            update = Item("Check for updates", delegate { if (Updates.Found) Updates.Install(); else Updates.Check(); Show(); });
-            updateItself = Item("Install updates by itself", delegate { Settings.Set("autoupdate", Settings.Is("autoupdate") ? "" : "yes"); if (Settings.Is("autoupdate") && Updates.Found) Updates.Install(); Show(); });
             ContextMenuStrip menu = new ContextMenuStrip();
             menu.Items.AddRange(new ToolStripItem[] { status, new ToolStripSeparator(), onOff, speeds, wifi, startup, new ToolStripSeparator(),
-                customize, update, updateItself, new ToolStripSeparator(),
+                customize, new ToolStripSeparator(),
                 Item("Show details", delegate { Details.Open(); }),
+                Item("Newest version (opens GitHub)", delegate { try { using (Process.Start(Project)) { } } catch (Exception) { } }),
                 Item("Quit", delegate { icon.Visible = false; Application.Exit(); }) });
             menu.Opening += delegate { Show(); };
 
             icon = new NotifyIcon();
             icon.ContextMenuStrip = menu;
             icon.MouseClick += delegate(object sender, MouseEventArgs e) { if (e.Button == MouseButtons.Left && problem == null) { TurnOnOrOff(); Show(); } };
-            icon.BalloonTipClicked += delegate { if (offering) Updates.Install(); };
             Show();
             icon.Visible = true;
-            if (updated) Tell("Moto Mouse is updated", "This is version " + Version + ".", ToolTipIcon.None);
             if (StartsWithWindows()) SetStartup(true); // in case the folder moved
             if (!Settings.Is("welcomed"))
             {
@@ -2349,7 +2171,6 @@ static class MotoMouse
 
         static void Tell(string about, string text, ToolTipIcon kind)
         {
-            offering = false;
             icon.ShowBalloonTip(10000, about, text, kind);
         }
 
@@ -2374,13 +2195,7 @@ static class MotoMouse
 
         static void Show()
         {
-            if (Updates.Restart) // the new copy is waiting for this one to finish
-            {
-                icon.Visible = false;
-                Application.Exit();
-                return;
-            }
-            if (WantsCustomize && !(Updates.Working && Updates.Found))
+            if (WantsCustomize)
             {
                 WantsCustomize = false;
                 Deck.Load();
@@ -2400,18 +2215,6 @@ static class MotoMouse
             wifi.Checked = !Settings.Is("nowifi");
             startup.Checked = StartsWithWindows();
             customize.Text = "Customize " + Deck.Title.Replace("&", "&&") + "\u2026";
-            update.Text = Updates.Working ? (Updates.Found ? "Installing the update\u2026" : "Looking for updates\u2026") : Updates.Found ? "Install the update" : "Check for updates";
-            update.Enabled = !Updates.Working;
-            customize.Enabled = !(Updates.Working && Updates.Found); // so nothing is half done when the new copy takes over
-            updateItself.Checked = Settings.Is("autoupdate");
-            string news = Updates.News;
-            if (news != "" && icon.Visible) { Updates.News = ""; Tell("Moto Mouse", news, ToolTipIcon.None); }
-            if (Updates.Found && !offered && !Updates.Working && icon.Visible)
-            {
-                offered = true;
-                Tell("Moto Mouse has an update", "Click here to install it. It takes a few seconds.", ToolTipIcon.None);
-                offering = true;
-            }
             foreach (ToolStripMenuItem item in speeds.DropDownItems) item.Checked = (double)item.Tag == Settings.Speed;
             // Without a window, this is how it asks for help. Once each time
             bool help = problem != null || text.StartsWith("Can't find adb") || text.StartsWith("Look at the Moto");
