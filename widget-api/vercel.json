@@ -1,4 +1,8 @@
 {
   "$schema": "https://openapi.vercel.sh/vercel.json",
-  "framework": null
+  "framework": null,
+  "rewrites": [
+    { "source": "/companion/deck", "destination": "https://moto-deck-web.vercel.app/" },
+    { "source": "/companion/deck/:path*", "destination": "https://moto-deck-web.vercel.app/:path*" }
+  ]
 }
