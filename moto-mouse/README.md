@@ -19,7 +19,7 @@ There's no window. If the icon is hidden, click the ^ by the clock and drag it o
 - **Blue** is connected, **orange** is still looking for the phone, and **gray with a line** is off.
 - Click it to turn Moto Mouse on or off. **Ctrl+Alt+M** does the same, and gets the mouse and keyboard back right away.
 - Right-click it for pointer speed, Wi-Fi, Start with Windows, and Quit.
-- Something not working? Right-click it > Show details. The same text is in `Moto Mouse log.txt` in Downloads, without addresses, the phone's serial number, or your Windows user name, so you can send it to someone.
+- Something not working? Right-click it > Show details. The same text is in `Moto Mouse log.txt`, next to `MotoMouse.exe`, without addresses, the phone's serial number, or your Windows user name, so you can send it to someone.
 
 ## Use it
 
@@ -35,7 +35,7 @@ A page of buttons on the phone that control the laptop. In the phone version, op
 - **Mouse** at the bottom turns the laptop's mouse on or off for this page only. The buttons work either way.
 - It needs Moto Mouse on and connected. When it's off, the buttons do nothing.
 
-To change it, right-click the icon by the clock > **Customize**. You can add, remove, and reorder buttons, pick a color and picture for each one, and rename the deck. It changes on the phone when you save.
+To change it, right-click the icon by the clock > **Customize**, or open `MotoMouse.exe` again while it's running. A button can open it too. You can add, remove, and reorder buttons, pick a color and picture for each one, and rename the deck. It changes on the phone when you save.
 
 For a picture of your own, click **Upload** next to Picture. PNG, JPG, GIF, BMP and ICO files work, and square ones with a see-through background look best. Moto Mouse keeps a small copy in `%LOCALAPPDATA%\MotoMouse\pictures`, so the original can be moved or deleted. A color doesn't change your own pictures.
 
@@ -46,6 +46,7 @@ Discord mute [purple, mic] = press Ctrl+Shift+M
 YouTube [red, video] = open https://youtube.com
 My game = open "C:\Games\game.exe" -windowed
 Lock laptop = lock
+Customize = customize
 ```
 
 The phone only sends the number of the button that was pressed. What each one does stays in `deck-buttons.txt` on the laptop, and the phone can't see or change it. Windows doesn't let key presses reach programs that were opened as administrator.
@@ -67,7 +68,7 @@ When changing `MotoMouse.cs`, raise `Version` at the top by one, or older copies
 
 ## What it can see and save
 
-Mouse movement while it's on and connected, and the keyboard only while you're typing in a box on the phone. It saves its settings, your deck buttons, the phone's Wi-Fi address, and which router is home in `%LOCALAPPDATA%\MotoMouse`, and a short list of messages about how it went in `Moto Mouse log.txt` in Downloads. The only thing it uses the internet for is looking for updates.
+Mouse movement while it's on and connected, and the keyboard only while you're typing in a box on the phone. It saves its settings, your deck buttons, the phone's Wi-Fi address, and which router is home in `%LOCALAPPDATA%\MotoMouse`, and a short list of messages about how it went in `Moto Mouse log.txt`, next to the program. The only thing it uses the internet for is looking for updates.
 
 Turn off USB debugging on the phone if you stop using this.
 

@@ -39,7 +39,7 @@ using Microsoft.Win32;
 
 static class MotoMouse
 {
-    const int Version = 6; // goes up by one with every change, which is how older copies know there's an update
+    const int Version = 7; // goes up by one with every change, which is how older copies know there's an update
 
     const int Port = 47800; // the companion page looks for this one
     const string Page = "https://assignment-tracker-lovat-two.vercel.app"; // the only site allowed to connect
@@ -69,7 +69,12 @@ static class MotoMouse
         bool onlyOne;
         using (new Mutex(true, "MotoMouse", out onlyOne))
         {
-            if (!onlyOne) return 1; // its icon is already there
+            if (!onlyOne) // it's already running, so opening it again shows its Customize window
+            {
+                if (how == "") AskForCustomize();
+                return 1;
+            }
+            EventWaitHandle opened = new EventWaitHandle(false, EventResetMode.AutoReset, CustomizeSignal);
             try { SetProcessDpiAwarenessContext(new IntPtr(-4)); } catch (EntryPointNotFoundException) { SetProcessDPIAware(); }
             Settings.Load();
             Deck.Load();
@@ -91,10 +96,26 @@ static class MotoMouse
             StartThread(Phone.Look);
             StartThread(Phone.Dial);
             StartThread(Updates.Look);
+            StartThread(delegate { while (opened.WaitOne()) Tray.WantsCustomize = true; });
             Tray.Run(how == "--updated"); // until Quit
             Phone.Stop();
             return 0;
         }
+    }
+
+    const string CustomizeSignal = "MotoMouseCustomize";
+
+    static void AskForCustomize()
+    {
+        try
+        {
+            using (EventWaitHandle running = EventWaitHandle.OpenExisting(CustomizeSignal))
+            {
+                AllowSetForegroundWindow(-1); // this copy was just opened, so it may let the other one come to the front
+                running.Set();
+            }
+        }
+        catch (WaitHandleCannotBeOpenedException) { } // still starting
     }
 
     static void WaitForOldOne()
@@ -565,11 +586,11 @@ static class MotoMouse
             public string Icon, Kind, Open, With = ""; // what that comes down to. Kind is the picture for what it does, even if another is shown
             public byte[] Image;                       // the picture, if it's one of your own
             public ushort[] Keys;
-            public bool Lock;
+            public bool Lock, Customize;
         }
 
         public const int Most = 24, LongestName = 20; // what fits on a phone, and in one message
-        public static readonly string[] Pictures = { "play", "next", "last", "quieter", "louder", "mute", "picture", "lock", "web", "app", "keys", "game", "music", "chat", "mic", "video", "folder", "star", "home", "book", "bolt" };
+        public static readonly string[] Pictures = { "play", "next", "last", "quieter", "louder", "mute", "picture", "lock", "web", "app", "keys", "game", "music", "chat", "mic", "video", "folder", "star", "home", "book", "bolt", "gear" };
         public static readonly string[] Colors = { "red", "orange", "yellow", "green", "blue", "purple", "pink" };
         public static volatile List<Button> Buttons = new List<Button>();
         public static volatile string Trouble = ""; // the first line that couldn't be understood
@@ -593,6 +614,7 @@ static class MotoMouse
             "#         It also knows PlayPause, NextSong, LastSong, VolumeUp, VolumeDown, Mute and PrintScreen\r\n" +
             "# open    Opens a site, program, file or folder, like   open https://youtube.com   or   open notepad\r\n" +
             "# lock    Locks the laptop\r\n" +
+            "# customize   Opens the Customize window\r\n" +
             "#\r\n" +
             "# A color or picture can go after the name, like   YouTube [red, video] = open https://youtube.com\r\n" +
             "\r\n";
@@ -692,6 +714,7 @@ static class MotoMouse
             string what = (space < 0 ? action : action.Substring(0, space)).ToLowerInvariant(), rest = space < 0 ? "" : action.Substring(space + 1).Trim();
             if (button.Name == "") return null;
             if (what == "lock") { button.Lock = true; button.Icon = "lock"; }
+            else if (what == "customize") { button.Customize = true; button.Icon = "gear"; }
             else if (what == "press" && rest != "")
             {
                 List<ushort> keys = new List<ushort>();
@@ -714,7 +737,7 @@ static class MotoMouse
             }
             else
             {
-                wrong = "after the = it needs press, open or lock";
+                wrong = "after the = it needs press, open, lock or customize";
                 return null;
             }
             button.Kind = button.Icon;
@@ -780,6 +803,12 @@ static class MotoMouse
             List<Button> buttons = Buttons;
             if (number >= buttons.Count) return;
             Button button = buttons[number];
+            if (button.Customize)
+            {
+                Tray.WantsCustomize = true;
+                Answer(number, from, true);
+                return;
+            }
             if (button.Open == null) { Answer(number, from, button.Lock ? LockWorkStation() : PressKeys(button.Keys)); return; }
             // Opening something can take a while, and the phone is still waiting to be heard
             StartThread(delegate
@@ -787,9 +816,7 @@ static class MotoMouse
                 bool worked = true;
                 try
                 {
-                    // Windows puts a new window in front only for the program that was used last, and this counts as using it
-                    INPUT[] nothing = new INPUT[1];
-                    SendInput(1, nothing, Marshal.SizeOf(typeof(INPUT)));
+                    CountAsUsed();
                     ProcessStartInfo start = new ProcessStartInfo(Environment.ExpandEnvironmentVariables(button.Open), button.With);
                     start.UseShellExecute = true;
                     using (Process.Start(start)) { }
@@ -801,6 +828,13 @@ static class MotoMouse
                 }
                 Answer(number, from, worked);
             });
+        }
+
+        // Windows puts a new window in front only for the program that was used last, and this counts as using it
+        public static void CountAsUsed()
+        {
+            INPUT[] nothing = new INPUT[1];
+            SendInput(1, nothing, Marshal.SizeOf(typeof(INPUT)));
         }
 
         static void Answer(int number, Link to, bool worked)
@@ -1152,7 +1186,8 @@ static class MotoMouse
             new Choice("Volume down", "press VolumeDown", ""),
             new Choice("Mute the laptop", "press Mute", ""),
             new Choice("Take a screenshot", "press Win+PrintScreen", ""),
-            new Choice("Lock the laptop", "lock", "")
+            new Choice("Lock the laptop", "lock", ""),
+            new Choice("Open this Customize window", "customize", "")
         };
         const int Website = 0, Program = 1, Shortcut = 2;
 
@@ -2014,31 +2049,33 @@ static class MotoMouse
         static readonly Dictionary<string, string> values = new Dictionary<string, string>();
         public static double Speed = 1;
         public static string Folder { get { return folder; } }
-        public static readonly string LogFile = Path.Combine(Downloads(), "Moto Mouse log.txt"); // easy to find and send
+        const string LogName = "Moto Mouse log.txt";
+        public static string LogFile = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, LogName); // beside the program, easy to find and send
+
+        static void FindLogPlace()
+        {
+            try { using (new FileStream(LogFile, FileMode.Append)) { } }
+            catch (Exception) { LogFile = Path.Combine(folder, LogName); } // the program is somewhere it can't write
+        }
+
+        // Older versions kept the log in the settings folder, then in Downloads. It says how the last run went
+        static void BringOldLog(string old)
+        {
+            try
+            {
+                if (!File.Exists(old) || string.Equals(Path.GetFullPath(old), Path.GetFullPath(LogFile), StringComparison.OrdinalIgnoreCase)) return;
+                File.AppendAllText(LogFile, Shareable(File.ReadAllText(old)));
+                File.Delete(old);
+            }
+            catch (Exception) { }
+        }
 
         static string Downloads()
         {
             IntPtr path = IntPtr.Zero;
-            try
-            {
-                if (SHGetKnownFolderPath(new Guid("374DE290-123F-4565-9164-39C4925E467B"), 0, IntPtr.Zero, out path) == 0)
-                {
-                    string found = Marshal.PtrToStringUni(path);
-                    if (Directory.Exists(found)) return found;
-                }
-            }
-            catch (Exception) { }
+            try { return SHGetKnownFolderPath(new Guid("374DE290-123F-4565-9164-39C4925E467B"), 0, IntPtr.Zero, out path) == 0 ? Marshal.PtrToStringUni(path) : folder; }
+            catch (Exception) { return folder; }
             finally { Marshal.FreeCoTaskMem(path); }
-            return folder;
-        }
-
-        // The log used to be in the settings folder, and it says how the last run went
-        static void BringOldLog()
-        {
-            string old = Path.Combine(folder, "log.txt");
-            if (!File.Exists(old)) return;
-            File.AppendAllText(LogFile, Shareable(File.ReadAllText(old)));
-            File.Delete(old);
         }
 
         public static void Load()
@@ -2046,7 +2083,9 @@ static class MotoMouse
             try
             {
                 Directory.CreateDirectory(folder);
-                try { BringOldLog(); } catch (Exception) { }
+                FindLogPlace();
+                BringOldLog(Path.Combine(folder, "log.txt"));
+                BringOldLog(Path.Combine(Downloads(), LogName));
                 Log("---- Moto Mouse version " + Version + " started ----");
                 foreach (string line in File.ReadAllLines(Path.Combine(folder, "settings.txt")))
                 {
@@ -2175,6 +2214,7 @@ static class MotoMouse
         static ToolStripMenuItem status, onOff, wifi, startup, speeds, customize, update, updateItself;
         static bool offering;        // the last bubble was about an update, so clicking it installs that
         static bool offered;
+        public static volatile bool WantsCustomize; // a deck button or opening the program again asked for it
         static Icon[] pictures;
         static string told = "", toldDeck = "";
 
@@ -2217,7 +2257,7 @@ static class MotoMouse
                 Tell("Moto Mouse is here now", "Click this icon to turn it on or off. Right-click it for more.", ToolTipIcon.None);
             }
             System.Windows.Forms.Timer timer = new System.Windows.Forms.Timer();
-            timer.Interval = 500;
+            timer.Interval = 250;
             timer.Tick += delegate { Show(); };
             timer.Start();
             Application.Run();
@@ -2255,6 +2295,13 @@ static class MotoMouse
                 icon.Visible = false;
                 Application.Exit();
                 return;
+            }
+            if (WantsCustomize && !(Updates.Working && Updates.Found))
+            {
+                WantsCustomize = false;
+                Deck.Load();
+                Deck.CountAsUsed();
+                Editor.Open();
             }
             bool off, connected;
             lock (gate) { off = paused; connected = Ready(); }
@@ -2365,6 +2412,7 @@ static class MotoMouse
     [DllImport("user32.dll", SetLastError = true)] static extern uint SendInput(uint count, INPUT[] inputs, int size);
     [DllImport("user32.dll")] static extern uint MapVirtualKey(uint code, uint kind);
     [DllImport("user32.dll")] static extern bool LockWorkStation();
+    [DllImport("user32.dll")] static extern bool AllowSetForegroundWindow(int process);
     [DllImport("user32.dll")] static extern bool UnhookWindowsHookEx(IntPtr hook);
     [DllImport("user32.dll")] static extern bool PostThreadMessage(uint thread, uint message, IntPtr w, IntPtr l);
     [DllImport("user32.dll")] static extern short GetKeyState(int key);
