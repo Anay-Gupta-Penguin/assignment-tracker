@@ -37,6 +37,8 @@ A page of buttons on the phone that control the laptop. In the phone version, op
 
 To change it, right-click the icon by the clock > **Customize**. You can add, remove, and reorder buttons, pick a color and picture for each one, and rename the deck. It changes on the phone when you save.
 
+For a picture of your own, click **Upload** next to Picture. PNG, JPG, GIF, BMP and ICO files work, and square ones with a see-through background look best. Moto Mouse keeps a small copy in `%LOCALAPPDATA%\MotoMouse\pictures`, so the original can be moved or deleted. A color doesn't change your own pictures.
+
 The same list is in `%LOCALAPPDATA%\MotoMouse\deck-buttons.txt`, for changing it by hand. Each line is one button, and saving the file changes the phone too:
 
 ```

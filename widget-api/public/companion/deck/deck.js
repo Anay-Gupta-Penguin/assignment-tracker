@@ -55,9 +55,19 @@ const PICTURES = {
   bolt: '<path class="solid" d="M13 2 4 14h7l-1 8 9-12h-7z"/>',
 };
 
+const VOLUME = ["louder", "quieter"];
 const COLORS = ["red", "orange", "yellow", "green", "blue", "purple", "pink"]; // in deck.css
 
+let ownPictures = store.get("deck_pictures", {}); // the owner's uploaded ones, kept so they show while the laptop is off
+
 function picture(name) {
+  if (name.startsWith("own-")) {
+    const img = document.createElement("img");
+    img.alt = "";
+    if (ownPictures[name]) img.src = "data:image/png;base64," + ownPictures[name];
+    else img.className = "coming";
+    return img;
+  }
   const known = Object.prototype.hasOwnProperty.call(PICTURES, name) ? PICTURES[name] : PICTURES.keys;
   return new DOMParser().parseFromString('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" aria-hidden="true">' + known + "</svg>", "image/svg+xml").documentElement;
 }
@@ -87,7 +97,7 @@ function build() {
   const deck = $("deck");
   letUp();
   deck.textContent = "";
-  buttons.forEach(({ name, icon, color }, i) => {
+  buttons.forEach(({ name, icon, color, kind }, i) => {
     const button = document.createElement("button");
     const words = document.createElement("span");
     button.type = "button";
@@ -96,7 +106,7 @@ function build() {
     button.append(picture(icon), words);
     button.addEventListener("click", () => press(i));
     // Volume keeps going while it's held
-    if (icon === "louder" || icon === "quieter") button.addEventListener("pointerdown", () => hold(i));
+    if (VOLUME.includes(kind)) button.addEventListener("pointerdown", () => hold(i));
     deck.append(button);
   });
   if (!buttons.length) {
@@ -128,7 +138,7 @@ const lastPress = {};
 function press(i) {
   if (state !== "on") return;
   // A double tap by accident shouldn't open two windows
-  const once = ["web", "app"].includes(buttons[i].icon);
+  const once = ["web", "app"].includes(buttons[i].kind);
   if (once && Date.now() - (lastPress[i] || 0) < 800) return;
   lastPress[i] = Date.now();
   say("run " + i);
@@ -228,7 +238,7 @@ function sendSetup() {
 
 const words = (hex) => (hex || "").replace(/..../g, (code) => String.fromCharCode(parseInt(code, 16)));
 
-function laptopSays([what, a, b, c, d]) {
+function laptopSays([what, a, b, c, d, e]) {
   heard = Date.now();
   if (what === "ping") say("pong");
   else if (what === "name") {
@@ -239,8 +249,12 @@ function laptopSays([what, a, b, c, d]) {
     arriving = { count: +a, list: [] };
     if (!+a) finishList();
   } else if (what === "button" && arriving) {
-    arriving.list[+a] = { icon: b, name: words(c), color: d };
+    arriving.list[+a] = { icon: b, name: words(c), color: d, kind: e || b };
     if (+a === arriving.count - 1) finishList();
+  } else if (what === "image") {
+    ownPictures[a] = b;
+    store.set("deck_pictures", ownPictures);
+    build();
   } else if (what === "on" || what === "off") change(what);
   else if (what === "ran" || what === "failed") flash(+a, what === "ran");
   else if (what === "hide") hidePointer();
@@ -251,7 +265,7 @@ function laptopSays([what, a, b, c, d]) {
     pointer.classList.add("pressed");
     const under = buttonAt(pointer.at);
     const i = Array.from($("deck").children).indexOf(under);
-    if (buttons[i] && ["louder", "quieter"].includes(buttons[i].icon)) hold(i);
+    if (buttons[i] && VOLUME.includes(buttons[i].kind)) hold(i);
   } else if (what === "up") {
     letUp();
     const from = pointer.pressedAt;
@@ -266,6 +280,11 @@ function finishList() {
   buttons = arriving.list;
   arriving = null;
   store.set("deck", buttons);
+  // Keeps the pictures still in use, and asks for the new ones
+  const used = new Set(buttons.map(({ icon }) => icon).filter((icon) => icon.startsWith("own-")));
+  ownPictures = Object.fromEntries(Object.entries(ownPictures).filter(([icon]) => used.has(icon)));
+  store.set("deck_pictures", ownPictures);
+  for (const icon of used) if (!ownPictures[icon]) say("picture " + icon);
   build();
 }
 
