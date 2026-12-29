@@ -134,7 +134,7 @@ function arrange() {
     if (size > best.size) best = { size, columns };
   }
   deck.style.setProperty("--columns", best.columns);
-  deck.style.setProperty("--name", Math.max(12, Math.min(26, best.size / 7.5)) + "px");
+  deck.style.setProperty("--name", Math.max(12, Math.min(18, best.size / 8)) + "px");
 }
 
 const lastPress = {};
@@ -144,6 +144,7 @@ function press(i) {
   const once = ["web", "app"].includes(buttons[i].kind);
   if (once && Date.now() - (lastPress[i] || 0) < 800) return;
   lastPress[i] = Date.now();
+  flash(i, true); // light the key now, instead of waiting for the laptop to answer
   say("run " + i);
 }
 
@@ -168,7 +169,8 @@ function flash(i, worked) {
   if (!button || !buttons[i]) return;
   const look = worked ? "pressed" : "wrong";
   button.classList.add(look);
-  setTimeout(() => button.classList.remove(look), worked ? 140 : 3000);
+  clearTimeout(button.unlight); // so holding or quick taps don't flicker
+  button.unlight = setTimeout(() => button.classList.remove(look), worked ? 150 : 3000);
   if (worked) return;
   trouble = buttons[i].name + " didn't work";
   show();
@@ -260,7 +262,8 @@ function laptopSays([what, a, b, c, d, e]) {
     store.set("deck_pictures", ownPictures);
     build();
   } else if (what === "on" || what === "off") change(what);
-  else if (what === "ran" || what === "failed") flash(+a, what === "ran");
+  else if (what === "ran") return; // the key already lit up when it was tapped
+  else if (what === "failed") flash(+a, false);
   else if (what === "hide") hidePointer();
   else if (what === "move") movePointer(+a, +b);
   else if (!pointer) return;
