@@ -107,9 +107,11 @@ function build() {
     if (COLORS.includes(color)) button.className = color;
     words.textContent = name;
     button.append(picture(icon), words);
-    button.addEventListener("click", () => press(i));
-    // Volume keeps going while it's held
-    if (VOLUME.includes(kind)) button.addEventListener("pointerdown", () => hold(i));
+    button.addEventListener("pointerdown", (e) => {
+      e.preventDefault(); // fire on touch-down, and stop the click that would otherwise fire again on release
+      press(i);
+      if (VOLUME.includes(kind)) hold(i); // volume keeps going while it's held
+    });
     deck.append(button);
   });
   if (!buttons.length) {
@@ -279,7 +281,8 @@ function laptopSays([what, a, b, c, d, e]) {
     pointer.pressedAt = null;
     pointer.classList.remove("pressed");
     const under = buttonAt(pointer.at);
-    if (from && under && buttonAt(from) === under) under.click();
+    const i = Array.prototype.indexOf.call($("deck").children, under);
+    if (from && under && buttonAt(from) === under && i >= 0) press(i);
   }
 }
 
