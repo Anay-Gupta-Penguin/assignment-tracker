@@ -8,6 +8,7 @@
 
 const LAPTOP = "ws://localhost:47800"; // the Moto Mouse program (moto-mouse/README.md)
 const TRACKER = "/companion/index.html";
+const NEWEST = 9; // Version in moto-mouse/MotoMouse.cs. Moto Mouse never goes online, so this page is what notices an old one
 const QUIET_SECONDS = 6; // Moto Mouse says something every 2 seconds, so after this it's gone
 
 // The phone version's storage, so both pages know the account and use the same colors
@@ -78,6 +79,7 @@ let buttons = store.get("deck", []); // the last ones shown, so it looks right w
 let title = store.get("deck_name", "") || "Moto Deck";
 let arriving = null; // a new list on its way from the laptop
 let state = "looking"; // "looking", "old" (a Moto Mouse from before the Deck), "off", or "on"
+let outdated = false;
 let trouble = ""; // a button that just didn't work
 
 const SAY = { looking: "Looking for your laptop…", old: "Moto Mouse on your laptop needs the update", off: "Moto Mouse is off on your laptop", on: "Connected" };
@@ -85,7 +87,7 @@ const SAY = { looking: "Looking for your laptop…", old: "Moto Mouse on your la
 function show() {
   document.title = title;
   $("name").textContent = title;
-  $("status").textContent = trouble || SAY[state];
+  $("status").textContent = trouble || (state === "on" && outdated ? "Connected. Moto Mouse has a new version" : SAY[state]);
   $("status").className = trouble || state === "old" ? "bad" : state === "on" ? "good" : "";
   $("deck").classList.toggle("asleep", state !== "on");
   $("mouse").textContent = "Mouse: " + (store.get("deck_mouse", true) ? "On" : "Off");
@@ -242,6 +244,7 @@ const words = (hex) => (hex || "").replace(/..../g, (code) => String.fromCharCod
 function laptopSays([what, a, b, c, d, e]) {
   heard = Date.now();
   if (what === "ping") say("pong");
+  else if (what === "version") outdated = +a < NEWEST;
   else if (what === "name") {
     title = words(a);
     store.set("deck_name", title);

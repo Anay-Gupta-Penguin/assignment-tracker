@@ -7,9 +7,9 @@ Only the admin account gets the "Laptop mouse" setting. Everyone else's phone ve
 ## Set it up once
 
 1. On the phone, turn on USB debugging: Settings > About phone > tap Build number 7 times, then Developer options > USB debugging.
-2. Put this folder on the laptop. Download Google's [Platform-Tools for Windows](https://developer.android.com/tools/releases/platform-tools) and put its `platform-tools` folder inside this one.
+2. Download `Moto-Mouse.zip` and unzip it. Scan `MotoMouse.exe` with your antivirus before opening it, then download Google's [Platform-Tools for Windows](https://developer.android.com/tools/releases/platform-tools) and put its `platform-tools` folder next to it.
 3. Plug the phone in with a USB cable that carries data.
-4. Double-click `Start Moto Mouse.cmd`. When the phone asks, tick "Always allow" and tap Allow.
+4. Open `MotoMouse.exe`. When the phone asks, tick "Always allow" and tap Allow.
 5. In the phone version, set Settings > Laptop mouse to On.
 
 ## The icon by the clock
@@ -53,11 +53,9 @@ The phone only sends the number of the button that was pressed. What each one do
 
 ## Updates
 
-Moto Mouse looks for a new version when it starts and every 6 hours. When there's one, click its message, or right-click the icon > **Install the update**. There's nothing to unzip. Tick **Install updates by itself** to skip the click.
+The Deck page says when there's a new version. Quit Moto Mouse, download `Moto-Mouse.zip`, and replace `MotoMouse.exe` and `phone-relay.jar` with the new ones. Your settings and buttons stay.
 
-It downloads this folder's files from the project's `main` branch on GitHub, builds them on the laptop, and checks that the new copy starts before switching. If something goes wrong, it keeps the version you have. The last one stays in the `previous` folder.
-
-When changing `MotoMouse.cs`, raise `Version` at the top by one, or older copies won't notice.
+Moto Mouse used to download, build, and replace itself. Antivirus programs treat that as an attack, and one stopped it halfway, so it doesn't anymore. Don't turn off or work around an antivirus that blocks it.
 
 ## Wi-Fi
 
@@ -68,10 +66,12 @@ When changing `MotoMouse.cs`, raise `Version` at the top by one, or older copies
 
 ## What it can see and save
 
-Mouse movement while it's on and connected, and the keyboard only while you're typing in a box on the phone. It saves its settings, your deck buttons, the phone's Wi-Fi address, and which router is home in `%LOCALAPPDATA%\MotoMouse`, and a short list of messages about how it went in `Moto Mouse log.txt`, next to the program. The only thing it uses the internet for is looking for updates.
+Mouse movement while it's on and connected, and the keyboard only while you're typing in a box on the phone. It saves its settings, your deck buttons, the phone's Wi-Fi address, and which router is home in `%LOCALAPPDATA%\MotoMouse`, and a short list of messages about how it went in `Moto Mouse log.txt`, next to the program. It never goes online itself.
 
 Turn off USB debugging on the phone if you stop using this.
 
 ## Files
 
-`MotoMouse.cs` is the laptop program. `PhoneRelay.java` runs on the phone while Wi-Fi is in use, and `phone-relay.jar` is the built copy (`build-relay.sh`).
+`MotoMouse.cs` is the laptop program, and `Moto-Mouse.zip` has it built. `PhoneRelay.java` runs on the phone while Wi-Fi is in use, and `phone-relay.jar` is the built copy (`build-relay.sh`).
+
+`build.sh` builds the zip with Mono. When changing `MotoMouse.cs`, raise `Version` and `AssemblyVersion` there, and `NEWEST` in the Deck page's `deck.js`.
