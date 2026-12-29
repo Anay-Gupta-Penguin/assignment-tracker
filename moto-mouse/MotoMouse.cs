@@ -39,7 +39,7 @@ using Microsoft.Win32;
 
 static class MotoMouse
 {
-    const int Version = 7; // goes up by one with every change, which is how older copies know there's an update
+    const int Version = 8; // goes up by one with every change, which is how older copies know there's an update
 
     const int Port = 47800; // the companion page looks for this one
     const string Page = "https://assignment-tracker-lovat-two.vercel.app"; // the only site allowed to connect
@@ -1224,7 +1224,8 @@ static class MotoMouse
             Font = SystemFonts.MessageBoxFont;
             AutoScaleDimensions = new SizeF(96, 96);
             AutoScaleMode = AutoScaleMode.Dpi;
-            FormBorderStyle = FormBorderStyle.FixedDialog;
+            Icon = AppIcon.Value;
+            FormBorderStyle = FormBorderStyle.FixedSingle; // FixedDialog wouldn't show the icon
             MaximizeBox = false;
             StartPosition = FormStartPosition.CenterScreen;
             ClientSize = new Size(640, 430);
@@ -2147,6 +2148,88 @@ static class MotoMouse
         }
     }
 
+    // The icon for the windows and the taskbar: three deck buttons and the mouse. Drawn here so there's no extra file to keep
+    static class AppIcon
+    {
+        static Icon icon;
+        public static Icon Value { get { return icon ?? (icon = Build(new[] { 16, 20, 24, 32, 40, 48, 64 })); } }
+
+        public static Bitmap Draw(int side)
+        {
+            Bitmap picture = new Bitmap(side, side, System.Drawing.Imaging.PixelFormat.Format32bppArgb);
+            using (Graphics g = Graphics.FromImage(picture))
+            using (Brush back = new SolidBrush(Color.FromArgb(99, 102, 241)))
+            using (Brush tile = new SolidBrush(Color.FromArgb(199, 210, 254)))
+            {
+                g.SmoothingMode = SmoothingMode.AntiAlias;
+                g.PixelOffsetMode = PixelOffsetMode.HighQuality;
+                g.ScaleTransform(side / 64f, side / 64f); // everything below is on a 64 by 64 grid
+                Rounded(g, back, 0, 0, 64, 15);
+                Rounded(g, tile, 11, 11, 18, 5);
+                Rounded(g, tile, 35, 11, 18, 5);
+                Rounded(g, tile, 11, 35, 18, 5);
+                g.FillPolygon(Brushes.White, new[] { new PointF(33, 32), new PointF(33, 56), new PointF(38.6f, 50.8f), new PointF(42.4f, 59.2f), new PointF(47, 57.2f), new PointF(43.2f, 48.9f), new PointF(50.6f, 48.4f) });
+            }
+            return picture;
+        }
+
+        static void Rounded(Graphics g, Brush fill, float x, float y, float size, float corner)
+        {
+            using (GraphicsPath path = new GraphicsPath())
+            {
+                float d = corner * 2, far = size - d;
+                path.AddArc(x, y, d, d, 180, 90);
+                path.AddArc(x + far, y, d, d, 270, 90);
+                path.AddArc(x + far, y + far, d, d, 0, 90);
+                path.AddArc(x, y + far, d, d, 90, 90);
+                path.CloseFigure();
+                g.FillPath(fill, path);
+            }
+        }
+
+        // Puts every size into one .ico, so Windows can use the one that fits
+        public static Icon Build(int[] sides)
+        {
+            using (MemoryStream file = new MemoryStream())
+            using (BinaryWriter write = new BinaryWriter(file))
+            {
+                write.Write((short)0);
+                write.Write((short)1);
+                write.Write((short)sides.Length);
+                int place = 6 + 16 * sides.Length;
+                foreach (int side in sides)
+                {
+                    int length = 40 + side * side * 4 + MaskRow(side) * side;
+                    write.Write((byte)side);
+                    write.Write((byte)side);
+                    write.Write((short)0);
+                    write.Write((short)1);
+                    write.Write((short)32);
+                    write.Write(length);
+                    write.Write(place);
+                    place += length;
+                }
+                foreach (int side in sides)
+                {
+                    write.Write(40);
+                    write.Write(side);
+                    write.Write(side * 2); // the picture and its mask
+                    write.Write((short)1);
+                    write.Write((short)32);
+                    write.Write(new byte[24]);
+                    using (Bitmap picture = Draw(side))
+                        for (int y = side - 1; y >= 0; y--)
+                            for (int x = 0; x < side; x++) write.Write(picture.GetPixel(x, y).ToArgb());
+                    write.Write(new byte[MaskRow(side) * side]); // empty, since the picture has its own see-through parts
+                }
+                file.Position = 0;
+                return new Icon(file);
+            }
+        }
+
+        static int MaskRow(int side) { return (side + 31) / 32 * 4; }
+    }
+
     // Shows the log in a window of its own, so it works even if Notepad doesn't
     class Details : Form
     {
@@ -2163,6 +2246,7 @@ static class MotoMouse
         Details()
         {
             Text = "Moto Mouse details";
+            Icon = AppIcon.Value;
             Font = SystemFonts.MessageBoxFont;
             AutoScaleDimensions = new SizeF(96, 96);
             AutoScaleMode = AutoScaleMode.Dpi;
