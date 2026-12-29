@@ -32,13 +32,14 @@ using System.Net.Sockets;
 using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Text;
+using System.Text.RegularExpressions;
 using System.Threading;
 using System.Windows.Forms;
 using Microsoft.Win32;
 
 static class MotoMouse
 {
-    const int Version = 5; // goes up by one with every change, which is how older copies know there's an update
+    const int Version = 6; // goes up by one with every change, which is how older copies know there's an update
 
     const int Port = 47800; // the companion page looks for this one
     const string Page = "https://assignment-tracker-lovat-two.vercel.app"; // the only site allowed to connect
@@ -972,7 +973,7 @@ static class MotoMouse
         public static volatile bool Found, Working, Restart; // there's one, it's busy, and it's time to hand over to the new copy
         public static volatile string News = "";             // something to say once
         static volatile bool asked, install;
-        static string commit = "";
+        static string commit = "", step = ""; // step is what it was doing, for the log
         static readonly AutoResetEvent wake = new AutoResetEvent(false);
 
         public static void Check() { asked = true; wake.Set(); }
@@ -1002,7 +1003,7 @@ static class MotoMouse
                 }
                 catch (Exception e)
                 {
-                    Log("Update: " + e.Message);
+                    Log("Update stopped while " + step + ": " + e.GetType().Name + ": " + e.Message);
                     if (byHand) News = Found ? "The update didn't work, so nothing changed. Right-click the icon > Show details." : "Couldn't look for updates. Check the internet.";
                 }
                 install = false;
@@ -1013,6 +1014,7 @@ static class MotoMouse
 
         static void FindNewest()
         {
+            step = "looking for a new version";
             string latest = Encoding.ASCII.GetString(Download(Newest)).Trim();
             if (latest.Length != 40) throw new Exception("GitHub's answer didn't make sense");
             Found = VersionIn(Encoding.UTF8.GetString(Download(Files + latest + "/moto-mouse/MotoMouse.cs"))) > Version;
@@ -1041,19 +1043,24 @@ static class MotoMouse
 
         static void Swap()
         {
+            step = "downloading it";
+            Log("Installing an update");
             string here = AppDomain.CurrentDomain.BaseDirectory, fresh = Path.Combine(here, "update"), old = Path.Combine(here, "previous");
-            if (Directory.Exists(fresh)) Directory.Delete(fresh, true);
+            Patiently(delegate { if (Directory.Exists(fresh)) Directory.Delete(fresh, true); });
             Directory.CreateDirectory(fresh);
             foreach (string name in names) File.WriteAllBytes(Path.Combine(fresh, name), Download(Files + commit + "/moto-mouse/" + Uri.EscapeDataString(name)));
 
+            step = "building it";
             string windows = Environment.GetFolderPath(Environment.SpecialFolder.Windows), compiler = Path.Combine(windows, @"Microsoft.NET\Framework64\v4.0.30319\csc.exe");
             if (!File.Exists(compiler)) compiler = Path.Combine(windows, @"Microsoft.NET\Framework\v4.0.30319\csc.exe");
             string exe = Path.Combine(fresh, "MotoMouse.exe");
             string said = Finish(compiler, "/nologo /optimize /target:winexe /r:System.Windows.Forms.dll /r:System.Drawing.dll /out:\"" + exe + "\" \"" + Path.Combine(fresh, "MotoMouse.cs") + "\"", 60000);
             if (!File.Exists(exe)) throw new Exception("it couldn't be built. " + said);
+            step = "trying it out";
             Finish(exe, "--check", 20000);
 
-            if (Directory.Exists(old)) Directory.Delete(old, true);
+            step = "switching to it";
+            Patiently(delegate { if (Directory.Exists(old)) Directory.Delete(old, true); });
             Directory.CreateDirectory(old);
             string mine = Application.ExecutablePath;
             List<string[]> moved = new List<string[]>(); // each {from, to}, to put back if something fails
@@ -1070,7 +1077,11 @@ static class MotoMouse
             }
             catch (Exception)
             {
-                for (int i = moved.Count - 1; i >= 0; i--) File.Move(moved[i][1], moved[i][0]);
+                for (int i = moved.Count - 1; i >= 0; i--)
+                {
+                    string[] one = moved[i];
+                    Patiently(delegate { File.Move(one[1], one[0]); });
+                }
                 throw;
             }
             try { Directory.Delete(fresh, true); } catch (Exception) { }
@@ -1080,8 +1091,20 @@ static class MotoMouse
         static void Move(string from, string to, List<string[]> moved)
         {
             if (!File.Exists(from)) return;
-            File.Move(from, to);
+            Patiently(delegate { File.Move(from, to); });
             moved.Add(new[] { from, to });
+        }
+
+        // An antivirus often holds on to a new file for a few seconds while it looks at it
+        static void Patiently(MethodInvoker action)
+        {
+            for (int i = 0; ; i++)
+            {
+                try { action(); return; }
+                catch (IOException) { if (i == 20) throw; }
+                catch (UnauthorizedAccessException) { if (i == 20) throw; }
+                Thread.Sleep(500);
+            }
         }
 
         // Runs something to its end and gives back what it said. It has to end well
@@ -1991,14 +2014,40 @@ static class MotoMouse
         static readonly Dictionary<string, string> values = new Dictionary<string, string>();
         public static double Speed = 1;
         public static string Folder { get { return folder; } }
-        public static string LogFile { get { return Path.Combine(folder, "log.txt"); } }
+        public static readonly string LogFile = Path.Combine(Downloads(), "Moto Mouse log.txt"); // easy to find and send
+
+        static string Downloads()
+        {
+            IntPtr path = IntPtr.Zero;
+            try
+            {
+                if (SHGetKnownFolderPath(new Guid("374DE290-123F-4565-9164-39C4925E467B"), 0, IntPtr.Zero, out path) == 0)
+                {
+                    string found = Marshal.PtrToStringUni(path);
+                    if (Directory.Exists(found)) return found;
+                }
+            }
+            catch (Exception) { }
+            finally { Marshal.FreeCoTaskMem(path); }
+            return folder;
+        }
+
+        // The log used to be in the settings folder, and it says how the last run went
+        static void BringOldLog()
+        {
+            string old = Path.Combine(folder, "log.txt");
+            if (!File.Exists(old)) return;
+            File.AppendAllText(LogFile, Shareable(File.ReadAllText(old)));
+            File.Delete(old);
+        }
 
         public static void Load()
         {
             try
             {
                 Directory.CreateDirectory(folder);
-                File.WriteAllText(LogFile, "");
+                try { BringOldLog(); } catch (Exception) { }
+                Log("---- Moto Mouse version " + Version + " started ----");
                 foreach (string line in File.ReadAllLines(Path.Combine(folder, "settings.txt")))
                 {
                     int at = line.IndexOf('=');
@@ -2031,6 +2080,15 @@ static class MotoMouse
         }
     }
 
+    // The log is made to be sent to someone, so it leaves out addresses, the phone's serial number, and the Windows user name
+    static string Shareable(string text)
+    {
+        text = Regex.Replace(text, @"\b\d{1,3}(\.\d{1,3}){3}\b", "(address)");
+        text = Regex.Replace(text, "-s \"[^\"]*\"", "-s (phone)");
+        string home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+        return home.Length < 4 ? text : Regex.Replace(text, Regex.Escape(home), "~", RegexOptions.IgnoreCase);
+    }
+
     static readonly object logGate = new object();
     static string logged = "";
 
@@ -2044,9 +2102,68 @@ static class MotoMouse
             {
                 FileInfo file = new FileInfo(Settings.LogFile);
                 if (file.Exists && file.Length > 200000) file.Delete();
-                File.AppendAllText(Settings.LogFile, DateTime.Now.ToString("MMM d h:mm:ss tt  ", CultureInfo.InvariantCulture) + text + "\r\n");
+                File.AppendAllText(Settings.LogFile, DateTime.Now.ToString("MMM d h:mm:ss tt  ", CultureInfo.InvariantCulture) + Shareable(text) + "\r\n");
             }
             catch (Exception) { }
+        }
+    }
+
+    // Shows the log in a window of its own, so it works even if Notepad doesn't
+    class Details : Form
+    {
+        static Details open;
+        readonly TextBox box = new TextBox();
+
+        public static void Open()
+        {
+            if (open == null) { open = new Details(); open.Show(); }
+            open.Read();
+            open.Activate();
+        }
+
+        Details()
+        {
+            Text = "Moto Mouse details";
+            Font = SystemFonts.MessageBoxFont;
+            AutoScaleDimensions = new SizeF(96, 96);
+            AutoScaleMode = AutoScaleMode.Dpi;
+            StartPosition = FormStartPosition.CenterScreen;
+            ClientSize = new Size(680, 400);
+            Padding = new Padding(12);
+            box.Multiline = box.ReadOnly = true;
+            box.ScrollBars = ScrollBars.Vertical;
+            box.BackColor = SystemColors.Window;
+            box.Dock = DockStyle.Fill;
+            FlowLayoutPanel bottom = new FlowLayoutPanel();
+            bottom.Dock = DockStyle.Bottom;
+            bottom.AutoSize = true;
+            Add(bottom, "Copy", delegate { try { if (box.Text != "") Clipboard.SetText(box.Text); } catch (ExternalException) { } });
+            Add(bottom, "Show the file", delegate { try { using (Process.Start("explorer.exe", "/select,\"" + Settings.LogFile + "\"")) { } } catch (Exception) { } });
+            Controls.Add(box);
+            Controls.Add(bottom);
+        }
+
+        static void Add(Control place, string text, EventHandler click)
+        {
+            Button button = new Button();
+            button.Text = text;
+            button.AutoSize = true;
+            button.Click += click;
+            place.Controls.Add(button);
+        }
+
+        void Read()
+        {
+            try { box.Text = File.ReadAllText(Settings.LogFile); }
+            catch (Exception e) { box.Text = "The log couldn't be read: " + e.Message; }
+            box.Select(box.TextLength, 0); // the newest is at the end
+            box.ScrollToCaret();
+        }
+
+        protected override void OnFormClosed(FormClosedEventArgs e)
+        {
+            open = null;
+            base.OnFormClosed(e);
         }
     }
 
@@ -2082,7 +2199,7 @@ static class MotoMouse
             ContextMenuStrip menu = new ContextMenuStrip();
             menu.Items.AddRange(new ToolStripItem[] { status, new ToolStripSeparator(), onOff, speeds, wifi, startup, new ToolStripSeparator(),
                 customize, update, updateItself, new ToolStripSeparator(),
-                Item("Show details", delegate { Notepad(Settings.LogFile); }),
+                Item("Show details", delegate { Details.Open(); }),
                 Item("Quit", delegate { icon.Visible = false; Application.Exit(); }) });
             menu.Opening += delegate { Show(); };
 
@@ -2105,8 +2222,6 @@ static class MotoMouse
             timer.Start();
             Application.Run();
         }
-
-        static void Notepad(string file) { try { Process.Start("notepad.exe", "\"" + file + "\""); } catch (Exception) { } }
 
         static void Tell(string about, string text, ToolTipIcon kind)
         {
@@ -2271,5 +2386,6 @@ static class MotoMouse
     [DllImport("user32.dll")] static extern bool GetMonitorInfo(IntPtr monitor, ref MONITORINFO info);
     [DllImport("user32.dll")] static extern bool SetProcessDpiAwarenessContext(IntPtr context);
     [DllImport("user32.dll")] static extern bool SetProcessDPIAware();
+    [DllImport("shell32.dll")] static extern int SHGetKnownFolderPath([MarshalAs(UnmanagedType.LPStruct)] Guid folder, uint flags, IntPtr user, out IntPtr path);
     [DllImport("kernel32.dll", CharSet = CharSet.Unicode)] static extern IntPtr GetModuleHandle(string name);
 }

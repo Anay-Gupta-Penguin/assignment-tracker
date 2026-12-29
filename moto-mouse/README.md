@@ -19,7 +19,7 @@ There's no window. If the icon is hidden, click the ^ by the clock and drag it o
 - **Blue** is connected, **orange** is still looking for the phone, and **gray with a line** is off.
 - Click it to turn Moto Mouse on or off. **Ctrl+Alt+M** does the same, and gets the mouse and keyboard back right away.
 - Right-click it for pointer speed, Wi-Fi, Start with Windows, and Quit.
-- Something not working? Right-click it > Show details.
+- Something not working? Right-click it > Show details. The same text is in `Moto Mouse log.txt` in Downloads, without addresses, the phone's serial number, or your Windows user name, so you can send it to someone.
 
 ## Use it
 
@@ -67,7 +67,7 @@ When changing `MotoMouse.cs`, raise `Version` at the top by one, or older copies
 
 ## What it can see and save
 
-Mouse movement while it's on and connected, and the keyboard only while you're typing in a box on the phone. It saves its settings, your deck buttons, the phone's Wi-Fi address, which router is home, and a short list of connection messages, all in `%LOCALAPPDATA%\MotoMouse`. The only thing it uses the internet for is looking for updates.
+Mouse movement while it's on and connected, and the keyboard only while you're typing in a box on the phone. It saves its settings, your deck buttons, the phone's Wi-Fi address, and which router is home in `%LOCALAPPDATA%\MotoMouse`, and a short list of messages about how it went in `Moto Mouse log.txt` in Downloads. The only thing it uses the internet for is looking for updates.
 
 Turn off USB debugging on the phone if you stop using this.
 
