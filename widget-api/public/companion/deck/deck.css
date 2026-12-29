@@ -14,11 +14,11 @@ header { display: grid; grid-template-columns: auto minmax(0, 1fr); align-items:
 #deck button {
   display: grid; grid-template-rows: minmax(0, 1fr) auto; justify-items: center; align-items: center; row-gap: 6px;
   min-width: 0; min-height: 0; overflow: hidden; padding: 11px 8px;
-  border: 1px solid rgba(255, 255, 255, .06); border-radius: 18px; color: var(--readable);
-  /* a soft top highlight and bottom shade over the card colour give the key its rounded, raised face */
-  background: linear-gradient(180deg, rgba(255, 255, 255, .07), rgba(0, 0, 0, .16)), var(--card);
-  box-shadow: 0 3px 7px rgba(0, 0, 0, .45), inset 0 1px 0 rgba(255, 255, 255, .11), inset 0 -2px 3px rgba(0, 0, 0, .22);
-  transition: transform .07s ease, box-shadow .07s ease, background .1s ease;
+  border: 1px solid rgba(255, 255, 255, .05); border-radius: 20px; color: var(--readable);
+  /* a glossy top sheen plus a soft shade and drop shadow give the key its raised, moulded face */
+  background: linear-gradient(180deg, rgba(255, 255, 255, .10), rgba(255, 255, 255, 0) 45%), linear-gradient(180deg, rgba(255, 255, 255, .02), rgba(0, 0, 0, .20)), var(--card);
+  box-shadow: 0 5px 12px rgba(0, 0, 0, .42), inset 0 1px 0 rgba(255, 255, 255, .12), inset 0 -3px 6px rgba(0, 0, 0, .28);
+  transition: transform .06s ease, box-shadow .06s ease, background .08s ease;
   touch-action: manipulation; user-select: none; -webkit-user-select: none;
 }
 .light #deck button { border-color: rgba(0, 0, 0, .08); background: linear-gradient(180deg, rgba(255, 255, 255, .5), rgba(0, 0, 0, .05)), var(--card); box-shadow: 0 2px 5px rgba(0, 0, 0, .18), inset 0 1px 0 rgba(255, 255, 255, .6), inset 0 -2px 3px rgba(0, 0, 0, .06); }
@@ -27,7 +27,7 @@ header { display: grid; grid-template-columns: auto minmax(0, 1fr); align-items:
 #deck img { width: 100%; height: 100%; max-height: 94px; object-fit: contain; pointer-events: none; }
 #deck img.coming { visibility: hidden; }
 #deck svg .solid { fill: currentColor; }
-#deck span { max-width: 100%; font-size: var(--name, 1.05rem); font-weight: 700; line-height: 1.15; text-align: center; overflow-wrap: anywhere; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }
+#deck span { max-width: 100%; color: var(--text); font-size: var(--name, 1.05rem); font-weight: 650; letter-spacing: .01em; line-height: 1.15; text-align: center; overflow-wrap: anywhere; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }
 
 /* Pressed: the key sinks a little and lights up in its colour */
 #deck button:active, #deck button.pressed {
@@ -35,7 +35,7 @@ header { display: grid; grid-template-columns: auto minmax(0, 1fr); align-items:
   background: linear-gradient(180deg, rgba(255, 255, 255, .12), rgba(0, 0, 0, .06)), var(--tint, var(--accent));
   box-shadow: 0 1px 2px rgba(0, 0, 0, .4), inset 0 1px 0 rgba(255, 255, 255, .14), inset 0 0 0 2px rgba(255, 255, 255, .25);
 }
-#deck button:active svg, #deck button.pressed svg { color: inherit; }
+#deck button:active svg, #deck button.pressed svg, #deck button:active span, #deck button.pressed span { color: inherit; }
 #deck button.wrong { background: var(--late-bg); border-color: var(--late); color: var(--late); }
 #deck.asleep { opacity: .45; filter: saturate(.4); }
 #deck .none { grid-column: 1 / -1; align-self: center; text-align: center; font-size: 1.1rem; color: var(--muted); }
